@@ -1,5 +1,5 @@
 #![feature(slice_from_ptr_range)] // shader
-use ui::{Result, run, new_trigger, size, int2, image::{Image, xy, rgba8}, Widget, vulkan, shader};
+use ui::{Result, run, size, int2, image::{Image, xy, rgba8}, Widget, vulkan, shader};
 use vulkan::{Context, Commands, Arc, ImageView, PrimitiveTopology, image, WriteDescriptorSet, linear};
 shader!{view}
 
@@ -19,4 +19,4 @@ fn paint(&mut self, context/*@Context{device, memory_allocator, ..}*/: &Context,
 }
 }
 
-fn main() -> Result { run(new_trigger().unwrap(), "view", Box::new(|_,_| Ok(Box::new(App)))) }
+fn main() -> Result { run("view", Box::new(|_,_| Ok(Box::new(App)))) }

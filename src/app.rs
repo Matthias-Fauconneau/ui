@@ -105,7 +105,7 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 	let ref params : dmabuf::Params = server.new("params");
 	let ref buffer_ref : Buffer = server.new("buffer_ref");
 	let mut framebuffer = [None, None, None];
-	let mut scale_factor = 0;
+	let mut scale_factor = 1;
 	let mut configure_bounds = zero();
 	let mut size = zero();
 	let modifiers_state = Default::default();
@@ -115,8 +115,7 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 	let mut repeat : Vec<char> = Vec::new();
 	let mut msec : u64 = 0;
 
-	let ref evdev = rustix::fs::open("/dev/input/event17", rustix::fs::OFlags::RDONLY, rustix::fs::Mode::empty()).ok();
-
+	//let ref evdev = rustix::fs::open("/dev/input/event17", rustix::fs::OFlags::RDONLY, rustix::fs::Mode::empty()).ok();
 	loop {
 		let mut commands = AutoCommandBufferBuilder::primary(context.command_buffer_allocator.clone(), context.queue.queue_family_index(),
 			CommandBufferUsage::OneTimeSubmit)?;
@@ -127,7 +126,7 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 				use rustix::event::{PollFd,PollFlags};
 				let server = &*server.server.borrow();
 				let mut fds = vec![PollFd::new(server, PollFlags::IN), PollFd::new(trigger, PollFlags::IN)];
-				if let Some(evdev) = evdev.as_ref() { fds.push(PollFd::new(evdev, PollFlags::IN)); }
+				//if let Some(evdev) = evdev.as_ref() { fds.push(PollFd::new(evdev, PollFlags::IN)); }
 				if !repeat.is_empty() {
 					use rustix::time::{timerfd_settime,TimerfdTimerFlags,Itimerspec,Timespec};
 					timerfd_settime(&timerfd, TimerfdTimerFlags::ABSTIME,
@@ -337,7 +336,7 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 					need_paint |= app.event(context, &mut commands, size, &mut EventContext{modifiers_state}, &Event::Trigger).unwrap();
 					continue;
 				}
-				if let Some(evdev) = evdev.as_ref() && events[2] {
+				/*if let Some(evdev) = evdev.as_ref() && events[2] {
 					#[repr(C)] #[derive(Clone, Copy, Debug)] struct timeval { sec: i64, usec: i64 }
 					#[repr(C)] #[derive(Clone, Copy, Debug)] struct input_event { time: timeval, r#type: u16, code: u16, value: i32 }
 					unsafe impl bytemuck::Zeroable for input_event {}
@@ -391,7 +390,7 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 						else { repeat.retain(|&k| k != key); }
 					}
 					continue;
-				}
+				}*/
 				if events.len() > 3 && events[3] {
 					for &key in &repeat {
 						need_paint |= app.event(context, &mut commands, size, &mut EventContext{/*toplevel: &window.toplevel,*/ modifiers_state, /*cursor*/}, &Event::Key(key))?;

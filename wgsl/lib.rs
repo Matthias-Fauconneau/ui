@@ -9,7 +9,7 @@ pub fn wgsl(names: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
 		use naga::back::spv::*;
 		std::fs::write(&format!("{out_dir}/{spv}"), bytemuck::cast_slice(&write_vec(module, &naga::valid::Validator::new(default(), default()).validate(module)?, &Options{flags: Options::default().flags|WriterFlags::DEBUG, ..default()}, None)?))?;
 		let ref o = format!("{spv}.o");
-		assert!(std::process::Command::new("objcopy").current_dir(out_dir).args(["-I","binary","-O","default","--set-section-alignment",".data=4", spv, o]).spawn().unwrap().wait().unwrap().success());
+		assert!(std::process::Command::new("objcopy").current_dir(out_dir).args(["-I","binary","-O","elf64-x86-64","--set-section-alignment",".data=4", spv, o]).spawn().unwrap().wait().unwrap().success());
 		println!("cargo:rustc-link-arg={out_dir}/{o}");
 	}
 	Ok(())
