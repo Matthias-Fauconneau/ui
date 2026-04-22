@@ -32,7 +32,8 @@ vulkano-spirv={git='https://github.com/Matthias-Fauconneau/vulkano-spirv', optio
 [features]
 text=['dep:text-size','dep:unicode-segmentation','dep:rustybuzz','dep:derive_more','dep:owning_ref','dep:kurbo','dep:glob','dep:vulkano-spirv','dep:wgsl']
 edit=['text','dep:dirs']
-graphic=[]
+line=[]
+graphic=['line']
 
 [patch.'https://github.com/vulkano-rs/vulkano']
 vulkano={ git='https://github.com/Matthias-Fauconneau/vulkano' } # drm modifier fix

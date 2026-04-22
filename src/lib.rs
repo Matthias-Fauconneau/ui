@@ -22,7 +22,7 @@ pub use image::{rgb, rgbf};
 
 #[cfg(feature="text")] pub mod text; #[cfg(feature="text")] pub use text::{fit,Text,text};
 #[cfg(feature="edit")] pub mod edit; #[cfg(feature="edit")] pub use edit::Edit;
-#[cfg(feature="graphic")] pub mod line; #[cfg(feature="graphic")] pub use line::{line, parallelogram};
+#[cfg(feature="line")] pub mod line; #[cfg(feature="line")] pub use line::{line, parallelogram};
 #[cfg(feature="graphic")] pub mod graphic; #[cfg(feature="graphic")] pub use {graphic::Graphic, vector::num::{Ratio,unit}};
 
 pub fn time<T>(id: &str, task: impl FnOnce() -> T) -> T {

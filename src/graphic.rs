@@ -41,11 +41,11 @@ impl Graphic<'_> {
 		.unwrap_or(zero())
 	}
 
-	#[track_caller] pub fn rect(&mut self, r: Rect, style: f32) { assert!(r.min <= r.max); self.rects.push((r, style)) }
+	#[track_caller] pub fn rect(&mut self, r: Rect, style: f32) { assert!(r.min <= r.max, "{} {}", r.min, r.max); self.rects.push((r, style)) }
 	pub fn horizontal(&mut self, y: i32, dy: u32, x0: i32, x1: i32, style: f32) { self.rect(horizontal(y,dy,x0,x1), style) }
 	pub fn vertical(&mut self, x: i32, dx: u32, y0: i32, y1: i32, style: f32) { self.rect(vertical(x,dx,y0,y1), style) }
 
-	#[track_caller] pub fn parallelogram(&mut self, p: Parallelogram) { assert!(p.top_left <= p.bottom_right); self.parallelograms.push(p) }
+	#[track_caller] pub fn parallelogram(&mut self, p: Parallelogram) { assert!(p.top_left <= p.bottom_right, "{} {}", p.top_left, p.bottom_right); self.parallelograms.push(p) }
 }
 
 pub struct View<'t> { graphic: Graphic<'t>, view: Rect }

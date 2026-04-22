@@ -1,4 +1,4 @@
-use {vector::{num::{abs, fract}, xy, uint2, size, vec2}, image::{Image, bgrf, bgr8}};
+use {image::{rgb8, rgbf, rgba8, Image}, vector::{num::{abs, fract}, size, uint2, vec2, xy}};
 
 pub fn generate_line(size: size, p: [vec2; 2]) -> impl Iterator<Item=(uint2, uint2, f32, f32)> {
 	let d = p[1] - p[0];
@@ -34,15 +34,24 @@ pub fn generate_line(size: size, p: [vec2; 2]) -> impl Iterator<Item=(uint2, uin
 	})
 }
 
-fn blend(eotf: &[f32; 256], oetf: &[u8; 0x1000], target: &mut Image<&mut[u32]>, color: bgrf, p: uint2, coverage: f32) { 
-	if p < target.size { target[p] = image::lerp/*PQ10(PQ10⁻¹)*/(eotf, oetf, coverage, bgr8::from(target[p]), color); } 
-}
-pub fn line(eotf: &[f32; 256], oetf: &[u8; 0x1000], target: &mut Image<&mut[u32]>, p0: vec2, p1: vec2, color: bgrf) {
+pub fn line_no_blend(mut target: Image<&mut[rgba8]>, p0: vec2, p1: vec2, color: rgba8) {
 	assert!(p0 != p1);
 	let size = target.size;
-	let mut f = |p,c| {println!("{p}"); blend(eotf, oetf, target, color, p, c)};
+	let mut f = |p,_| if p < target.size { target[p] = color; };
 	for (p0, p1, cx, cy) in generate_line(size, [p0, p1]) { f(p0, cx*(1.-cy)); f(p1, cx*cy) }
 }
+
+fn blend(eotf: &[f32; 256], oetf: &[u8; 0x1000], target: &mut Image<&mut[rgba8]>, color: rgbf, p: uint2, coverage: f32) {
+	if p.x < target.size.x && p.y < target.size.y { target[p] = image::lerp/*PQ10(PQ10⁻¹)*/(eotf, oetf, coverage, rgb8::from(target[p]), color).into(); }
+}
+
+pub fn line(eotf: &[f32; 256], oetf: &[u8; 0x1000], target: &mut Image<&mut[rgba8]>, p0: vec2, p1: vec2, color: rgbf) {
+	assert!(p0 != p1);
+	let size = target.size;
+	let mut f = |p,c| {/*println!("{p}");*/ blend(eotf, oetf, target, color, p, c)};
+	for (p0, p1, cx, cy) in generate_line(size, [p0, p1]) { f(p0, cx*(1.-cy)); f(p1, cx*cy) }
+}
+
 pub fn parallelogram(target: &mut Image<&mut[f32]>, top_left: vec2, bottom_right: vec2, descending: bool, vertical_thickness: f32, opacity: f32) {
 	assert!(top_left != bottom_right);
 	let size = target.size;
