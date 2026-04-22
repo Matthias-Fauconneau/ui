@@ -1,7 +1,5 @@
 #![allow(incomplete_features)]#![feature(inherent_associated_types)] // shader uniforms
-#![feature(slice_from_ptr_range)] // shader
-#![feature(coroutines, iter_from_coroutine, yield_expr)] // line
-//pub fn default<T: Default>() -> T { Default::default() }
+#![cfg_attr(feature="text",feature(slice_from_ptr_range))] // shader
 pub type Error = Box<dyn core::error::Error>;
 pub type Result<T=(),E=Error> = core::result::Result<T, E>;
 
@@ -22,7 +20,7 @@ pub use image::{rgb, rgbf};
 
 #[cfg(feature="text")] pub mod text; #[cfg(feature="text")] pub use text::{fit,Text,text};
 #[cfg(feature="edit")] pub mod edit; #[cfg(feature="edit")] pub use edit::Edit;
-#[cfg(feature="line")] pub mod line; #[cfg(feature="line")] pub use line::{line, parallelogram};
+#[cfg(feature="line")] pub use line::{line, parallelogram};
 #[cfg(feature="graphic")] pub mod graphic; #[cfg(feature="graphic")] pub use {graphic::Graphic, vector::num::{Ratio,unit}};
 
 pub fn time<T>(id: &str, task: impl FnOnce() -> T) -> T {
