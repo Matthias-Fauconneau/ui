@@ -19,7 +19,7 @@ pub fn trigger(fd: impl std::os::fd::AsFd) -> rustix::io::Result<()> { if rustix
 
 pub fn run<'t>(title: &str, app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget+'t>>+'t>) -> Result { run_with_trigger(new_trigger()?, title, app) }
 pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget+'t>>+'t>) -> Result {
-	let vulkan = VulkanLibrary::new().unwrap();
+	let vulkan = unsafe{VulkanLibrary::new()}.unwrap();
 	let ref enabled_extensions = InstanceExtensions{ext_debug_utils: true, ..default()};
 	let enabled_layers = if true { &["VK_LAYER_KHRONOS_validation"] as &[_] } else { &[] };
 	let instance = Instance::new(&vulkan, &InstanceCreateInfo{enabled_extensions, enabled_layers, ..default()})?;
@@ -361,9 +361,9 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 								if value < -threshold { match code {X|DX => Some(('←', true)), Y|DY => Some(('↑', true)),_=>None} }
 								else if value > threshold { match code {X|DX => Some(('→', true)), Y|DY => Some(('↓', true)),_=>None} }
 								else { match code { X|DX => Some(('↔', false)), Y|DY => Some(('↕', false)), _ => None} };
-							match code { 
-								DX|DY => key(0), 
-								X|Y => key(4096), 
+							match code {
+								DX|DY => key(0),
+								X|Y => key(4096),
 								Z|RZ => {
 									need_paint |= app.event(context, &mut commands, size, &mut EventContext{modifiers_state}, &match code {
 										Z => Event::PadTrigger('←', value),
@@ -371,7 +371,7 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 										_ => unreachable!()
 									})?;
 									None
-								}, 
+								},
 								_ => None
 							}
 						}

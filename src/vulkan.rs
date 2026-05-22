@@ -29,7 +29,7 @@ pub type Error = Validated<VulkanError>;
 pub type VulkanResult<T=(), E=Validated<VulkanError>> = std::result::Result<T,E>;
 pub type Result<T=(), E=Box<dyn std::error::Error>> = std::result::Result<T,E>;
 pub fn default<T: Default>() -> T { Default::default() }
-pub use vulkano::descriptor_set::{WriteDescriptorSet, layout::DescriptorType};
+pub use vulkano::descriptor_set::{WriteDescriptorSet, DescriptorImageInfo, layout::DescriptorType, DescriptorBufferInfo};
 pub use vulkano::pipeline::graphics::input_assembly::PrimitiveTopology;
 use vulkano::{
 	shader::ShaderModule,
@@ -52,7 +52,7 @@ pub trait Shader {
 	type Uniforms: BufferContents+Copy;
 	type Vertex: Vertex;
 	const NAME: &'static str;
-	fn load(device: &Arc<Device>) -> Result<Arc<ShaderModule>, Validated<VulkanError>>;
+	fn load(device: &Arc<Device>) -> Result<Arc<ShaderModule>, VulkanError>;
 }
 
 pub struct Pass<S> {
@@ -126,13 +126,21 @@ impl<S:Shader> Pass<S> {
 		let uniform_buffers = layout.descriptor_counts().into_iter().find(|&&(t,_)|  t==DescriptorType::UniformBuffer).map(|&(_,c)| c).unwrap_or(0);
 		if uniform_buffers > 0 || additional_descriptor_sets.len() > 0 {
 			assert!(uniform_buffers <= 1);
-			commands.bind_descriptor_sets(PipelineBindPoint::Graphics, self.pipeline.layout().clone(), 0, DescriptorSet::new(descriptor_set_allocator.clone(), layout.clone(),
-				(uniform_buffers > 0).then(|| WriteDescriptorSet::buffer(0, {
-					let buffer = self.uniform_buffer.allocate(DeviceLayout::for_value(uniforms).unwrap()).unwrap(); //FIXME: leak?
-					let buffer = Subbuffer::from(buffer.buffer.clone()).slice(buffer.as_range()).reinterpret::<S::Uniforms>();
-					*buffer.write().unwrap() = *uniforms; buffer
-				}))
-				.into_iter().chain(additional_descriptor_sets.into_iter().cloned()), [])? )?;
+			let mut descriptor_sets = vec![];
+			if uniform_buffers > 0 {
+			    let buffer = self.uniform_buffer.allocate(DeviceLayout::for_value(uniforms).unwrap()).unwrap(); //FIXME: leak?
+				let buffer = Subbuffer::from(buffer.buffer.clone()).slice(buffer.as_range()).reinterpret::<S::Uniforms>();
+                *buffer.write().unwrap() = *uniforms;
+                let descriptor_buffer_info = DescriptorBufferInfo{buffer: Some(buffer.buffer()), offset: buffer.offset(), range: None};
+    			descriptor_sets.push(WriteDescriptorSet::buffer(0, &descriptor_buffer_info));
+    			descriptor_sets.extend(additional_descriptor_sets.into_iter().cloned());
+    			commands.bind_descriptor_sets(PipelineBindPoint::Graphics, self.pipeline.layout().clone(), 0,
+    			    DescriptorSet::new(&descriptor_set_allocator.clone(), &layout.clone(), &descriptor_sets, &[])? )?;
+			} else {
+    			descriptor_sets.extend(additional_descriptor_sets.into_iter().cloned());
+    			commands.bind_descriptor_sets(PipelineBindPoint::Graphics, self.pipeline.layout().clone(), 0,
+    			    DescriptorSet::new(&descriptor_set_allocator.clone(), &layout.clone(), &descriptor_sets, &[])? )?;
+			}
 		}
 		Ok(())
 	}
@@ -150,7 +158,7 @@ pub use bytemuck;
 				type Uniforms = self::Uniforms;
 				type Vertex = self::Vertex;
 				const NAME: &'static str = stringify!($name);
-				fn load(device: &Arc<Device>) -> Result<Arc<ShaderModule>, Validated<VulkanError>> {
+				fn load(device: &Arc<Device>) -> Result<Arc<ShaderModule>, VulkanError> {
 					unsafe extern "C" {
 						#[link_name=concat!(concat!("_binary_", stringify!($name)), "_spv_start")] static start: [u8; 1];
 						#[link_name=concat!(concat!("_binary_", stringify!($name)), "_spv_end")] static end: [u8; 1];

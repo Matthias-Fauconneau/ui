@@ -36,5 +36,5 @@ edit=['text','dep:dirs']
 line=['dep:line']
 graphic=['line']
 
-[patch.'https://github.com/vulkano-rs/vulkano']
-vulkano={ git='https://github.com/Matthias-Fauconneau/vulkano' } # drm modifier fix
+#[patch.'https://github.com/vulkano-rs/vulkano']
+#vulkano={ git='https://github.com/Matthias-Fauconneau/vulkano' } # drm modifier fix
