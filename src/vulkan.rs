@@ -37,7 +37,7 @@ use vulkano::{
 	render_pass::{AttachmentStoreOp,AttachmentLoadOp},
 	buffer::allocator::{BufferAllocator, BufferAllocatorCreateInfo},
 	descriptor_set::DescriptorSet,
-	pipeline::{PipelineShaderStageCreateInfo, PipelineLayout, Pipeline/*:trait*/, PipelineBindPoint, GraphicsPipeline,
+	pipeline::{PipelineShaderStageCreateInfo, PipelineLayout, PipelineBindPoint, GraphicsPipeline,
 		DynamicState,
 		graphics::{GraphicsPipelineCreateInfo, subpass::PipelineRenderingCreateInfo, viewport::Viewport, input_assembly::InputAssemblyState,
 			vertex_input::VertexDefinition,

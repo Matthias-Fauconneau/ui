@@ -9,7 +9,7 @@ use {std::sync::Arc, vulkano::{VulkanLibrary, instance::{Instance, InstanceCreat
 	command_buffer::{allocator::StandardCommandBufferAllocator, AutoCommandBufferBuilder, CommandBufferUsage, PrimaryCommandBufferAbstract},
 	descriptor_set::allocator::StandardDescriptorSetAllocator,
 	image::{Image, ImageCreateInfo, ImageUsage, ImageMemory, ImageTiling, view::ImageView}, format::Format,
-	sync::future::GpuFuture
+	sync::{future::GpuFuture}//, semaphore::{Semaphore, SemaphoreCreateInfo, SemaphoreType, ExternalSemaphoreHandleTypes, ExternalSemaphoreHandleType}}
 }};
 
 use crate::vulkan::{Context, Commands, default};
@@ -24,9 +24,9 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 	let enabled_layers = if true { &["VK_LAYER_KHRONOS_validation"] as &[_] } else { &[] };
 	let instance = Instance::new(&vulkan, &InstanceCreateInfo{enabled_extensions, enabled_layers, ..default()})?;
 	let ref enabled_extensions = DeviceExtensions{ext_image_drm_format_modifier: true, ext_external_memory_dma_buf: true,
-		ext_dynamic_rendering_unused_attachments: true, ..default()};
+		ext_dynamic_rendering_unused_attachments: true, khr_timeline_semaphore: true, ..default()};
 	// FIXME: select from wayland dmabuf feedback
-	let (physical_device, queue_family_index) = instance.enumerate_physical_devices()?
+	let (physical_device, queue_family_index) = instance.enumerate_physical_devices()?.into_iter()
 		.filter(|p| [PhysicalDeviceType::DiscreteGpu,PhysicalDeviceType::IntegratedGpu].contains(&p.properties().device_type))
 		.filter(|p| p.supported_extensions().contains(enabled_extensions))
 		.find_map(|p| {
@@ -35,13 +35,13 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 		}).unwrap();
 
 	let format = Format::B8G8R8A8_SRGB; // B8G8R8_SRGB is not compatible as dmabuf color attachment
-	let (device, mut queues) = Device::new(&physical_device, &DeviceCreateInfo{
+	let (device, queues) = Device::new(&physical_device, &DeviceCreateInfo{
 		enabled_extensions,
 		queue_create_infos: &[QueueCreateInfo{queue_family_index, ..default()}],
 		enabled_features: &DeviceFeatures{dynamic_rendering: true, dynamic_rendering_unused_attachments: true, ..default()},
 		..default()
 	})?;
-	let queue = queues.next().unwrap();
+	let [queue] = queues.try_into().unwrap();
 
 	let ref memory_types = physical_device.memory_properties().memory_types;
 	let ref export_handle_types = vec![ExternalMemoryHandleTypes::DMA_BUF; memory_types.len()];
@@ -63,12 +63,14 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 	let display = Display{server, id: 1};
 	let ref registry = server.new("registry");
 	display.get_registry(registry);
-	let ([compositor, wm_base, seat, dmabuf, output], []) = server.globals(registry, ["wl_compositor","xdg_wm_base","wl_seat","zwp_linux_dmabuf_v1","wl_output"], []);
+	let ([compositor, wm_base, seat, dmabuf, output], []) = server.globals(registry,
+		["wl_compositor","xdg_wm_base","wl_seat","zwp_linux_dmabuf_v1","wl_output"], []);
 	let ref compositor = Compositor{server, id: compositor};
 	let ref wm_base = WmBase{server, id: wm_base};
 	let ref seat = Seat{server, id: seat};
 	let ref dmabuf = DMABuf{server, id: dmabuf};
 	let ref output = Output{server, id: output};
+	//let ref syncobj = SyncObj{server, id: drm_syncobj};
 
 	let ref pointer = server.new("pointer");
 	seat.get_pointer(pointer);
@@ -77,6 +79,7 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 
 	struct Surface<'t> {
 		surface: wayland::Surface<'t>,
+		//syncobj_surface: SyncObjSurface<'t>,
 		xdg_surface: XdgSurface<'t>,
 		toplevel: Toplevel<'t>,
 		can_paint: bool,
@@ -84,9 +87,11 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 		done: bool,
 	}
 	impl<'t> Surface<'t> {
-		fn new(server: &'t wayland::Server, compositor: &Compositor, wm_base: &WmBase, title: &str, fullscreen: Option<&Output>) -> Self {
+		fn new(server: &'t wayland::Server, compositor: &Compositor, /*syncobj: &SyncObj,*/ wm_base: &WmBase, title: &str, fullscreen: Option<&Output>) -> Self {
 			let surface = server.new("surface");
 			compositor.create_surface(&surface);
+			//let syncobj_surface = server.new("syncobj_surface");
+			//syncobj.get_surface(&syncobj_surface, &surface);
 			let xdg_surface = server.new("xdg_surface");
 			wm_base.get_xdg_surface(&xdg_surface, &surface);
 			let toplevel = server.new("toplevel");
@@ -94,13 +99,36 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 			toplevel.set_title(title);
 			if let Some(output) = fullscreen { toplevel.set_fullscreen(Some(output)); }
 			surface.commit();
-			Self{surface, xdg_surface, toplevel, can_paint: false, callback: None, done: true}
+			Self{surface, /*syncobj_surface,*/ xdg_surface, toplevel, can_paint: false, callback: None, done: true}
 		}
 	}
-	let mut window = Surface::new(server, compositor, wm_base, title, if true { Some(output) } else { None });
+	let mut window = Surface::new(server, compositor, /*syncobj,*/ wm_base, title, if true { Some(output) } else { None });
 
 	let ref feedback : dmabuf::Feedback = server.new("feedback");
 	dmabuf.get_surface_feedback(feedback, &window.surface);
+
+	/*struct DrmCard(std::fs::File);
+	impl std::os::fd::AsFd for DrmCard { fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> { self.0.as_fd() } }
+	impl drm::Device for DrmCard {}
+	impl drm::control::Device for DrmCard {}
+	let drm = DrmCard(std::fs::File::open(drm::node::DrmNode::from_dev_id({let p = physical_device.properties(); rustix::fs::makedev(p.primary_major.unwrap() as u32, p.primary_minor.unwrap() as u32)})?.dev_path().unwrap())?);
+	use drm::control::Device as _;*/
+
+	/*let mut acquire_point = 0;
+	let acquire = Semaphore::new(&context.device, &SemaphoreCreateInfo{semaphore_type: SemaphoreType::Timeline, initial_value: 0, export_handle_types: ExternalSemaphoreHandleTypes::OPAQUE_FD, ..default()})?;
+	let acquire_fd = unsafe{acquire.export_fd(ExternalSemaphoreHandleType::OpaqueFd)}?;
+	let wl_acquire = server.new("acquire");
+	syncobj.import_timeline(&wl_acquire, unsafe{std::os::fd::BorrowedFd::borrow_raw(acquire_fd)});
+	let _drm_acquire = drm.fd_to_syncobj(unsafe{std::os::fd::BorrowedFd::borrow_raw(acquire_fd)})?;
+
+	let mut release_point = 0;
+	let release = Semaphore::new(&context.device, &SemaphoreCreateInfo{semaphore_type: SemaphoreType::Timeline, initial_value: 0, export_handle_types: ExternalSemaphoreHandleTypes::OPAQUE_FD, ..default()})?;
+	let release_fd = unsafe{release.export_fd(ExternalSemaphoreHandleType::OpaqueFd)}?;
+	let wl_release = server.new("release");
+	syncobj.import_timeline(&wl_release, unsafe{std::os::fd::BorrowedFd::borrow_raw(release_fd)});
+	let _drm_release = drm.fd_to_syncobj(unsafe{std::os::fd::BorrowedFd::borrow_raw(release_fd)})?;*/
+
+	let mut fence = commands.build()?.execute(context.queue.clone())?.then_signal_fence_and_flush()?.boxed();
 
 	let ref params : dmabuf::Params = server.new("params");
 	let ref buffer_ref : Buffer = server.new("buffer_ref");
@@ -109,7 +137,6 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 	let mut configure_bounds = zero();
 	let mut size = zero();
 	let modifiers_state = Default::default();
-	let mut fence = commands.build()?.execute(context.queue.clone())?.then_signal_fence_and_flush()?.boxed();
 
 	let timerfd = rustix::time::timerfd_create(rustix::time::TimerfdClockId::Realtime, rustix::time::TimerfdFlags::empty())?;
 	let mut repeat : Vec<char> = Vec::new();
@@ -401,7 +428,7 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 				break;
 			}
 		} // event loop
-		if need_paint && size.x > 0 && size.y > 0 {
+		if need_paint && size.x > 0 && size.y > 0 && window.callback.is_none() {
 			framebuffer.rotate_left(1);
 			let ref mut framebuffer = framebuffer[0];
 			let ref mut framebuffer = framebuffer.get_or_insert_with(|| Image::new(&dmabuf_memory_allocator, &ImageCreateInfo{
@@ -431,12 +458,16 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 			params.destroy();
 			window.surface.attach(&buffer_ref,0,0);
 			buffer_ref.destroy();
+			/*acquire_point += 1;
+			release_point += 1;
+			window.syncobj_surface.set_acquire_point(&wl_acquire, acquire_point);
+			window.syncobj_surface.set_release_point(&wl_release, release_point);*/
 			window.surface.damage_buffer(0, 0, size.x, size.y);
 			window.done = false;
 			let callback = window.callback.get_or_insert_with(|| server.new("callback"));
 			window.surface.frame(&callback);
 
-			next_fence.wait(None)?; // FIXME: use linux-drm-syncobj-v1 instead of waiting (but unsupported yet by niri: https://github.com/YaLTeR/niri/issues/785)
+			next_fence.wait(None)?; // FIXME: use linux-drm-syncobj-v1 instead of waiting (but unsupported yet by niri: https://github.com/YaLTeR/niri/issues/843)
 			fence = next_fence.boxed();
 
 			window.surface.commit();

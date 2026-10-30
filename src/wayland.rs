@@ -372,7 +372,53 @@ pub(crate) mod toplevel {
 }
 pub use toplevel::Toplevel;
 
-/*// wp_drm_lease_connector_v1: destroy; name(string), description(string), connector_id(uint), done, withdrawn
+// syncobj: destroy, get_surface(id, surface), import_timeline(id, fd)
+pub(crate) mod syncobj {
+	enum Requests { destroy, get_surface, import_timeline }
+	use super::{Arg::*, *};
+	pub struct SyncObj<'t>{pub(crate) server: &'t Server, pub(crate) id: u32}
+	impl<'t> From<(&'t Server, u32)> for SyncObj<'t> { fn from((server, id): (&'t Server, u32)) -> Self { Self{server, id} }}
+	impl SyncObj<'_> {
+		pub fn destroy(&self) { self.server.request(self.id, Requests::destroy as u16, []); }
+		pub fn get_surface(&self, syncobj_surface: &SyncObjSurface, surface: &Surface) {
+			self.server.request(self.id, Requests::get_surface as u16, [UInt(syncobj_surface.id),UInt(surface.id)]);
+		}
+		pub fn import_timeline(&self, timeline: &Timeline, fd: impl rustix::fd::AsFd) { self.server.sendmsg(self.id, Requests::import_timeline as u16, [UInt(timeline.id)], Some(fd.as_fd())) }
+	}
+}
+//pub use syncobj::SyncObj;
+
+// syncobj_timeline: destroy
+pub(crate) mod syncobj_timeline {
+	enum Requests { destroy }
+	use super::Server;
+	pub struct Timeline<'t>{pub(crate) server: &'t Server, pub(crate) id: u32}
+	impl<'t> From<(&'t Server, u32)> for Timeline<'t> { fn from((server, id): (&'t Server, u32)) -> Self { Self{server, id} }}
+	impl Timeline<'_> {
+		pub fn destroy(&self) { self.server.request(self.id, Requests::destroy as u16, []); }
+	}
+}
+pub use syncobj_timeline::Timeline;
+
+// syncobj_surface: destroy, set_acquire_point(timeline, point: u64), set_release_point(timeline, point: u64)
+pub(crate) mod syncobj_surface {
+	enum Requests { destroy, set_acquire_point, set_release_point }
+	use super::{Arg::*, *};
+	pub struct SyncObjSurface<'t>{pub(crate) server: &'t Server, pub(crate) id: u32}
+	impl<'t> From<(&'t Server, u32)> for SyncObjSurface<'t> { fn from((server, id): (&'t Server, u32)) -> Self { Self{server, id} }}
+	impl SyncObjSurface<'_> {
+		pub fn destroy(&self) { self.server.request(self.id, Requests::destroy as u16, []); }
+		pub fn set_acquire_point(&self, timeline: &Timeline, point: u64) {
+			self.server.request(self.id, Requests::set_acquire_point as u16, [UInt(timeline.id), UInt((point>>32) as u32), UInt(point as u32)]);
+		}
+		pub fn set_release_point(&self, timeline: &Timeline, point: u64) {
+			self.server.request(self.id, Requests::set_release_point as u16, [UInt(timeline.id), UInt((point>>32) as u32), UInt(point as u32)]);
+		}
+	}
+}
+pub use syncobj_surface::SyncObjSurface;
+
+/*// drm_lease_connector: destroy; name(string), description(string), connector_id(uint), done, withdrawn
 pub(crate) mod drm_lease_connector {
 	const name: u16 = 0; const description: u16 = 1; const connector_id: u16 = 2; const done: u16 = 3; const withdrawn: u16 = 4;
 	enum Requests { destroy }
@@ -385,7 +431,7 @@ pub(crate) mod drm_lease_connector {
 }
 pub use drm_lease_connector::Connector;
 
-// wp_drm_lease_v1: destroy, lease_fd(fd), finished
+// drm_lease: destroy, lease_fd(fd), finished
 pub(crate) mod drm_lease {
 	const lease_fd: u16 = 0; const finished: u16 = 1;
 	enum Requests { destroy }
@@ -398,7 +444,7 @@ pub(crate) mod drm_lease {
 }
 pub use drm_lease::Lease;
 
-// wp_drm_lease_request_v1: request_connector(connector), submit(lease)
+// drm_lease_request: request_connector(connector), submit(lease)
 pub(crate) mod drm_lease_request {
 	enum Requests { request_connector, submit }
 	use super::{Arg::*, *};
@@ -411,7 +457,7 @@ pub(crate) mod drm_lease_request {
 }
 pub use drm_lease_request::LeaseRequest;
 
-// wp_drm_lease_device_v1: create_lease_request(id), release; drm_fd(fd), connector(connector), done, released
+// drm_lease_device: create_lease_request(id), release; drm_fd(fd), connector(connector), done, released
 pub(crate) mod drm_lease_device {
 	pub const drm_fd: u16 = 0; pub const connector: u16 = 1; pub const done: u16 = 2; pub const released: u16 = 3;
 	enum Requests { create_lease_request, release }

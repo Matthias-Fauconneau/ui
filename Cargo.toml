@@ -19,6 +19,7 @@ bytemuck={ version='*', features=['extern_crate_alloc'] }
 
 vulkano={ git='https://github.com/vulkano-rs/vulkano', default-features=false, features=['macros'] }
 drm-fourcc='*'
+drm={git='https://github.com/Smithay/drm-rs', branch='fix/syncobj'}
 
 text-size={ version='*', optional=true }
 unicode-segmentation={ version='*', optional=true }
@@ -35,6 +36,3 @@ text=['dep:text-size','dep:unicode-segmentation','dep:rustybuzz','dep:derive_mor
 edit=['text','dep:dirs']
 line=['dep:line']
 graphic=['line']
-
-#[patch.'https://github.com/vulkano-rs/vulkano']
-#vulkano={ git='https://github.com/Matthias-Fauconneau/vulkano' } # drm modifier fix
