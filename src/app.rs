@@ -136,6 +136,8 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 	let mut scale_factor = 1;
 	let mut configure_bounds = zero();
 	let mut size = zero();
+	let mut pointer_position = zero();
+	let mut pointer_buttons = 0;
 	let modifiers_state = Default::default();
 
 	let timerfd = rustix::time::timerfd_create(rustix::time::TimerfdClockId::Realtime, rustix::time::TimerfdFlags::empty())?;
@@ -273,20 +275,30 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 					}
 					else if id == buffer_ref.id && opcode == buffer::release { println!("release"); }
 					else if id == pointer.id && opcode == pointer::enter {
-						let [UInt(_),_,_,_] = server.args({use Type::*; [UInt,UInt,UInt,UInt]}) else {unreachable!()};
+						let [UInt(_),_,Int(x),Int(y)] = server.args({use Type::*; [UInt,UInt,Int,Int]}) else {unreachable!()};
+						pointer_position = xy{x: (x*scale_factor as i32)>>8, y: (y*scale_factor as i32)>>8};
 					}
 					else if id == pointer.id && opcode == pointer::leave {
 						server.args({use Type::*; [UInt,UInt]});
+						pointer_buttons = 0;
 					}
 					else if id == pointer.id && opcode == pointer::motion {
 						let [_,Int(x),Int(y)] = server.args({use Type::*; [UInt,Int,Int]}) else {unreachable!()};
-						need_paint |= app.event(context, &mut commands, size, &mut EventContext{modifiers_state}, &Event::Motion{position: xy{x: (x*3)>>8,y: (y*3)>>8}, buttons: 0})?;
+						pointer_position = xy{x: (x*scale_factor as i32)>>8, y: (y*scale_factor as i32)>>8};
+						need_paint |= app.event(context, &mut commands, size, &mut EventContext{modifiers_state}, &Event::Motion{position: pointer_position, buttons: pointer_buttons})?;
 					}
 					else if id == pointer.id && opcode == pointer::button {
-						let [_,_,UInt(_),UInt(_)] = server.args({use Type::*; [UInt,UInt,UInt,UInt]}) else {unreachable!()};
+						let [_,_,UInt(button),UInt(state)] = server.args({use Type::*; [UInt,UInt,UInt,UInt]}) else {unreachable!()};
+						let button = button.saturating_sub(0x110) as u8;
+						if state != 0 { pointer_buttons |= 1 << button; } else { pointer_buttons &= !(1 << button); }
+						need_paint |= app.event(context, &mut commands, size, &mut EventContext{modifiers_state}, &Event::Button{position: pointer_position, button, state: state as u8})?;
 					}
 					else if id == pointer.id && opcode == pointer::axis {
-						let [_,UInt(_),Int(_)] = server.args({use Type::*; [UInt,UInt,Int]}) else {unreachable!()};
+						let [_,UInt(axis),Int(value)] = server.args({use Type::*; [UInt,UInt,Int]}) else {unreachable!()};
+						if axis == 0 && value != 0 {
+							let delta = if (value >> 8) != 0 { value >> 8 } else { value.signum() };
+							need_paint |= app.event(context, &mut commands, size, &mut EventContext{modifiers_state}, &Event::Scroll(delta))?;
+						}
 					}
 					else if id == pointer.id && opcode == pointer::frame {
 						server.args([]);
@@ -418,11 +430,11 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 					}
 					continue;
 				}*/
-				if events.len() > 3 && events[3] {
+				if events.len() > 2 && events[2] {
 					for &key in &repeat {
 						need_paint |= app.event(context, &mut commands, size, &mut EventContext{/*toplevel: &window.toplevel,*/ modifiers_state, /*cursor*/}, &Event::Key(key))?;
 					}
-					msec += 33;
+					msec += 16;
 					continue;
 				}
 				break;

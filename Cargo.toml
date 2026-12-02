@@ -14,7 +14,7 @@ num={ git='https://github.com/Matthias-Fauconneau/num'}
 vector={ git='https://github.com/Matthias-Fauconneau/vector'}
 image={ git='https://github.com/Matthias-Fauconneau/image' }
 line={ git='https://github.com/Matthias-Fauconneau/line', features=['unstable'], optional=true }
-rustix={ version='*', features=['fs','mm','net','event','time'] }
+rustix={ version='1', features=['fs','mm','net','event','time'] }
 bytemuck={ version='*', features=['extern_crate_alloc'] }
 
 vulkano={ git='https://github.com/vulkano-rs/vulkano', default-features=false, features=['macros'] }
