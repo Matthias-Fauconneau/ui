@@ -189,6 +189,34 @@ pub(crate) mod buffer {
 }
 pub use buffer::Buffer;
 
+// shm: create_pool(id, fd, size); format(format)
+pub(crate) mod shm {
+	pub const format: u16 = 0;
+	enum Requests { create_pool }
+	use super::{Server, Arg::*, *};
+	pub struct Shm<'t>{pub(crate) server: &'t Server, pub(crate) id: u32}
+	pub(crate) mod pool {
+		enum Requests { create_buffer, destroy, _resize }
+		use super::*;
+		pub struct Pool<'t>{pub(crate) server: &'t Server, pub(crate) id: u32}
+		impl<'t> From<(&'t Server, u32)> for Pool<'t> { fn from((server, id): (&'t Server, u32)) -> Self { Self{server, id} }}
+		pub enum Format { argb8888, xrgb8888 }
+		impl Pool<'_> {
+			pub fn create_buffer(&self, buffer: &Buffer, offset: u32, width: u32, height: u32, stride: u32, format_: Format) {
+				self.server.request(self.id, Requests::create_buffer as u16, [UInt(buffer.id), UInt(offset), UInt(width), UInt(height), UInt(stride), UInt(format_ as u32)])
+			}
+			pub fn destroy(&self) { self.server.request(self.id, Requests::destroy as u16, []) }
+		}
+	}
+	pub use pool::Pool;
+	impl Shm<'_> {
+		pub fn create_pool(&self, pool: &Pool, fd: impl rustix::fd::AsFd, size: u32) {
+			self.server.sendmsg(self.id, Requests::create_pool as u16, [UInt(pool.id), UInt(size)], Some(fd.as_fd()))
+		}
+	}
+}
+pub use shm::Shm;
+
 // dmabuf: destroy, create_params(params), get_default_feedback(feedback), get_surface_feedback(feedback, surface); format, modifier
 pub(crate) mod dmabuf {
 	pub const format: u16 = 0;

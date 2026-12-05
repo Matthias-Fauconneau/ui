@@ -19,7 +19,7 @@ bytemuck={ version='*', features=['extern_crate_alloc'] }
 
 vulkano={ git='https://github.com/vulkano-rs/vulkano', default-features=false, features=['macros'] }
 drm-fourcc='*'
-drm={git='https://github.com/Smithay/drm-rs', branch='fix/syncobj'}
+#drm={git='https://github.com/Smithay/drm-rs', branch='fix/syncobj'}
 
 text-size={ version='*', optional=true }
 unicode-segmentation={ version='*', optional=true }

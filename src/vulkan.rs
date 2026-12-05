@@ -195,6 +195,18 @@ pub fn from_iter<T: BufferContents, I: IntoIterator<Item=T>>(Context{memory_allo
 	)
 }
 
+pub fn from_slice<T: BufferContents + Copy>(Context{memory_allocator, ..}: &Context, usage: BufferUsage, slice: &[T])
+-> Result<Subbuffer<[T]>> {
+	let buffer = Buffer::new_slice::<T>(
+		memory_allocator,
+		&BufferCreateInfo{usage, ..default()},
+		&AllocationCreateInfo{memory_type_filter: {type O = MemoryTypeFilter; O::PREFER_DEVICE|O::HOST_SEQUENTIAL_WRITE}, ..default()},
+		slice.len() as u64,
+	)?;
+	buffer.write()?.copy_from_slice(slice);
+	Ok(buffer)
+}
+
 use vulkano::command_buffer::CopyBufferToImageInfo;
 
 use image::{Image as CPUImage, rgba8};

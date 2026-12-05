@@ -8,7 +8,7 @@ pub use vector::{self, xy, size, int2};
 pub use image::{self, Image};
 pub mod vulkan; pub use {std::sync::Arc, vulkan::{Context, Commands, ImageView}};
 pub mod widget; pub use widget::{Widget, Event, EventContext, ModifiersState};
-mod app; pub use app::{run, new_trigger, run_with_trigger, trigger};
+mod app; pub use app::{GpuPreference, run, run_with_gpu, new_trigger, run_with_trigger, run_with_trigger_and_gpu, trigger};
 
 #[cfg(feature="text")] pub mod font;
 

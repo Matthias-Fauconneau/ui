@@ -5,10 +5,11 @@ use wayland::*;
 
 use {std::sync::Arc, vulkano::{VulkanLibrary, instance::{Instance, InstanceCreateInfo, InstanceExtensions},
 	device::{Device, DeviceCreateInfo, DeviceFeatures, DeviceExtensions, physical::PhysicalDeviceType, QueueCreateInfo, QueueFlags},
-	memory::{ExternalMemoryHandleType, ExternalMemoryHandleTypes, allocator::{GenericMemoryAllocatorCreateInfo, StandardMemoryAllocator}},
-	command_buffer::{allocator::StandardCommandBufferAllocator, AutoCommandBufferBuilder, CommandBufferUsage, PrimaryCommandBufferAbstract},
+	buffer::{Buffer as VkBuffer, BufferCreateInfo, BufferUsage, Subbuffer},
+	memory::{ExternalMemoryHandleType, ExternalMemoryHandleTypes, allocator::{AllocationCreateInfo, GenericMemoryAllocatorCreateInfo, MemoryAllocatePreference, MemoryTypeFilter, StandardMemoryAllocator}},
+	command_buffer::{allocator::StandardCommandBufferAllocator, AutoCommandBufferBuilder, CommandBufferUsage, CopyImageInfo, CopyImageToBufferInfo, PrimaryCommandBufferAbstract},
 	descriptor_set::allocator::StandardDescriptorSetAllocator,
-	image::{Image, ImageCreateInfo, ImageUsage, ImageMemory, ImageTiling, view::ImageView}, format::Format,
+	image::{Image, ImageAspect, ImageCreateInfo, ImageUsage, ImageMemory, ImageTiling, view::ImageView}, format::{Format, FormatFeatures},
 	sync::{future::GpuFuture}//, semaphore::{Semaphore, SemaphoreCreateInfo, SemaphoreType, ExternalSemaphoreHandleTypes, ExternalSemaphoreHandleType}}
 }};
 
@@ -17,24 +18,51 @@ use crate::vulkan::{Context, Commands, default};
 pub fn new_trigger() -> rustix::io::Result<std::os::fd::OwnedFd> { rustix::event::eventfd(0, rustix::event::EventfdFlags::empty()) }
 pub fn trigger(fd: impl std::os::fd::AsFd) -> rustix::io::Result<()> { if rustix::io::write(fd, &1u64.to_ne_bytes())? != 8 { Err(rustix::io::Errno::XFULL) } else { Ok(()) } }
 
-pub fn run<'t>(title: &str, app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget+'t>>+'t>) -> Result { run_with_trigger(new_trigger()?, title, app) }
-pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget+'t>>+'t>) -> Result {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuPreference {
+	Discrete,
+	Integrated,
+}
+
+impl GpuPreference {
+	pub fn priority(self, device_type: PhysicalDeviceType) -> Option<u8> {
+		match (self, device_type) {
+			(Self::Discrete, PhysicalDeviceType::DiscreteGpu)
+			| (Self::Integrated, PhysicalDeviceType::IntegratedGpu) => Some(0),
+			(Self::Discrete, PhysicalDeviceType::IntegratedGpu)
+			| (Self::Integrated, PhysicalDeviceType::DiscreteGpu) => Some(1),
+			_ => None,
+		}
+	}
+}
+
+pub fn run<'t>(title: &str, app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget+'t>>+'t>) -> Result { run_with_gpu(title, GpuPreference::Integrated, app) }
+pub fn run_with_gpu<'t>(title: &str, gpu: GpuPreference, app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget+'t>>+'t>) -> Result { run_with_trigger_and_gpu(new_trigger()?, title, gpu, app) }
+pub fn run_with_trigger<'t>(trigger: impl std::os::fd::AsFd, title: &str, app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget+'t>>+'t>) -> Result { run_with_trigger_and_gpu(trigger, title, GpuPreference::Integrated, app) }
+pub fn run_with_trigger_and_gpu<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, gpu: GpuPreference, app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget+'t>>+'t>) -> Result {
 	let vulkan = unsafe{VulkanLibrary::new()}.unwrap();
 	let ref enabled_extensions = InstanceExtensions{ext_debug_utils: true, ..default()};
-	let enabled_layers = if true { &["VK_LAYER_KHRONOS_validation"] as &[_] } else { &[] };
+	let enabled_layers = if cfg!(debug_assertions) { &["VK_LAYER_KHRONOS_validation"] as &[_] } else { &[] };
 	let instance = Instance::new(&vulkan, &InstanceCreateInfo{enabled_extensions, enabled_layers, ..default()})?;
 	let ref enabled_extensions = DeviceExtensions{ext_image_drm_format_modifier: true, ext_external_memory_dma_buf: true,
 		ext_dynamic_rendering_unused_attachments: true, khr_timeline_semaphore: true, ..default()};
-	// FIXME: select from wayland dmabuf feedback
-	let (physical_device, queue_family_index) = instance.enumerate_physical_devices()?.into_iter()
-		.filter(|p| [PhysicalDeviceType::DiscreteGpu,PhysicalDeviceType::IntegratedGpu].contains(&p.properties().device_type))
-		.filter(|p| p.supported_extensions().contains(enabled_extensions))
-		.find_map(|p| {
+	// FIXME: select from wayland dmabuf feedback when GpuPreference is not explicit
+	let mut candidates: Vec<_> = instance.enumerate_physical_devices()?.into_iter()
+		.filter_map(|p| {
+			let priority = gpu.priority(p.properties().device_type)?;
+			if !p.supported_extensions().contains(enabled_extensions) { return None; }
 			let (i, _) = p.queue_family_properties().iter().enumerate().find(|&(_, q)| q.queue_flags.intersects(QueueFlags::GRAPHICS))?;
-			Some((p, i as u32))
-		}).unwrap();
+			Some((priority, p, i as u32))
+		})
+		.collect();
+	candidates.sort_by_key(|(priority, _, _)| *priority);
+	let (_, physical_device, queue_family_index) = candidates.into_iter().next().unwrap();
 
 	let format = Format::B8G8R8A8_SRGB; // B8G8R8_SRGB is not compatible as dmabuf color attachment
+	let linear_dmabuf_color_attachment = physical_device
+		.format_properties(format)
+		.format_features(ImageTiling::DrmFormatModifier, &[0])
+		.contains(FormatFeatures::COLOR_ATTACHMENT);
 	let (device, queues) = Device::new(&physical_device, &DeviceCreateInfo{
 		enabled_extensions,
 		queue_create_infos: &[QueueCreateInfo{queue_family_index, ..default()}],
@@ -63,12 +91,13 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 	let display = Display{server, id: 1};
 	let ref registry = server.new("registry");
 	display.get_registry(registry);
-	let ([compositor, wm_base, seat, dmabuf, output], []) = server.globals(registry,
-		["wl_compositor","xdg_wm_base","wl_seat","zwp_linux_dmabuf_v1","wl_output"], []);
+	let ([compositor, wm_base, seat, dmabuf, shm, output], []) = server.globals(registry,
+		["wl_compositor","xdg_wm_base","wl_seat","zwp_linux_dmabuf_v1","wl_shm","wl_output"], []);
 	let ref compositor = Compositor{server, id: compositor};
 	let ref wm_base = WmBase{server, id: wm_base};
 	let ref seat = Seat{server, id: seat};
 	let ref dmabuf = DMABuf{server, id: dmabuf};
+	let ref shm = Shm{server, id: shm};
 	let ref output = Output{server, id: output};
 	//let ref syncobj = SyncObj{server, id: drm_syncobj};
 
@@ -131,8 +160,30 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 	let mut fence = commands.build()?.execute(context.queue.clone())?.then_signal_fence_and_flush()?.boxed();
 
 	let ref params : dmabuf::Params = server.new("params");
+	let ref shm_pool : shm::Pool = server.new("shm_pool");
 	let ref buffer_ref : Buffer = server.new("buffer_ref");
-	let mut framebuffer = [None, None, None];
+	let mut framebuffer: [Option<Arc<Image>>; 3] = [None, None, None];
+	let mut render_target: Option<(Arc<Image>, Arc<ImageView>)> = None;
+	struct ShmSlot {
+		fd: std::os::fd::OwnedFd,
+		ptr: *mut core::ffi::c_void,
+		len: usize,
+		extent: [u32; 3],
+	}
+	impl Drop for ShmSlot {
+		fn drop(&mut self) { unsafe { let _ = rustix::mm::munmap(self.ptr, self.len); } }
+	}
+	let mut shm_slots: [Option<ShmSlot>; 3] = [None, None, None];
+	let mut shm_staging: Option<Subbuffer<[u8]>> = None;
+	let (primary_dev, render_dev, is_discrete) = {
+		let p = physical_device.properties();
+		(
+			p.primary_major.zip(p.primary_minor).map(|(maj, min)| rustix::fs::makedev(maj as u32, min as u32)),
+			p.render_major.zip(p.render_minor).map(|(maj, min)| rustix::fs::makedev(maj as u32, min as u32)),
+			p.device_type == PhysicalDeviceType::DiscreteGpu,
+		)
+	};
+	let mut compositor_same_gpu: Option<bool> = None;
 	let mut scale_factor = 1;
 	let mut configure_bounds = zero();
 	let mut size = zero();
@@ -184,13 +235,16 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 							if server.last_id.load(std::sync::atomic::Ordering::SeqCst) == id+1 { server.last_id.store(id, std::sync::atomic::Ordering::SeqCst); }
 						}
 						else { // Reused immediately
-							assert!(id == params.id || id == buffer_ref.id, "{id}");
+							assert!(id == params.id || id == shm_pool.id || id == buffer_ref.id, "{id}");
 						}
 					}
 					else if id == dmabuf.id && opcode == dmabuf::format {
 						let [UInt(_)] = server.args({use Type::*; [UInt]}) else {unreachable!()};
 					}
 					else if id == dmabuf.id && opcode == dmabuf::modifier {
+						let [UInt(_)] = server.args({use Type::*; [UInt]}) else {unreachable!()};
+					}
+					else if id == shm.id && opcode == shm::format {
 						let [UInt(_)] = server.args({use Type::*; [UInt]}) else {unreachable!()};
 					}
 					else if id == seat.id && opcode == seat::capabilities {
@@ -223,7 +277,11 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 						//assert!(_any_fd.is_some());
 					}
 					else if id == feedback.id && opcode == dmabuf::feedback::main_device {
-						server.args({use Type::*; [Array]});
+						let [Array(dev)] = server.args({use Type::*; [Array]}) else {unreachable!()};
+						if let Ok(bytes) = <[u8; 8]>::try_from(&dev[..]) {
+							let dev_id = u64::from_ne_bytes(bytes);
+							compositor_same_gpu = Some(Some(dev_id) == primary_dev || Some(dev_id) == render_dev);
+						}
 					}
 					else if id == feedback.id && opcode == dmabuf::feedback::tranche_target_device {
 						let [Array(_dev)] = server.args({use Type::*; [Array]}) else {unreachable!()};
@@ -441,48 +499,148 @@ pub fn run_with_trigger<'t>(ref trigger: impl std::os::fd::AsFd, title: &str, ap
 			}
 		} // event loop
 		if need_paint && size.x > 0 && size.y > 0 && window.callback.is_none() {
-			framebuffer.rotate_left(1);
-			let ref mut framebuffer = framebuffer[0];
-			let ref mut framebuffer = framebuffer.get_or_insert_with(|| Image::new(&dmabuf_memory_allocator, &ImageCreateInfo{
-				format,
-				extent: [size.x, size.y, 1],
-				usage: ImageUsage::COLOR_ATTACHMENT,
-				tiling: ImageTiling::DrmFormatModifier,
-				drm_format_modifiers: &[0],
-				external_memory_handle_types: ExternalMemoryHandleTypes::DMA_BUF, ..default()
-			}, &default()).unwrap());
+			let extent = [size.x, size.y, 1];
+			let use_shm = compositor_same_gpu == Some(false) || (compositor_same_gpu.is_none() && is_discrete);
+			if use_shm {
+				if render_target.as_ref().is_some_and(|(img, _)| img.extent() != extent) {
+					render_target = None;
+				}
+				let (render_image, target) = render_target.get_or_insert_with(|| {
+					let image = Image::new(&context.memory_allocator, &ImageCreateInfo{
+						format,
+						extent,
+						usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::TRANSFER_SRC,
+						..default()
+					}, &default()).unwrap();
+					let view = ImageView::new_default(&image).unwrap();
+					(image, view)
+				});
+				let byte_len = (size.x as usize) * (size.y as usize) * 4;
+				if shm_staging.as_ref().is_some_and(|b| b.len() != byte_len as u64) {
+					shm_staging = None;
+				}
+				let staging = shm_staging.get_or_insert_with(|| {
+					VkBuffer::new_slice::<u8>(
+						&context.memory_allocator,
+						&BufferCreateInfo{usage: BufferUsage::TRANSFER_DST, ..default()},
+						&AllocationCreateInfo{memory_type_filter: MemoryTypeFilter::PREFER_HOST | MemoryTypeFilter::HOST_RANDOM_ACCESS, ..default()},
+						byte_len as u64,
+					).unwrap()
+				});
 
-			let target = ImageView::new_default(&framebuffer)?;
-			crate::time!(app.paint(&context, &mut commands, target, size, zero()))?;
-			let next_fence = fence.then_execute(context.queue.clone(), commands.build()?)?.then_signal_fence_and_flush()?;
+				crate::time!(app.paint(&context, &mut commands, target.clone(), size, zero()))?;
+				commands.copy_image_to_buffer(CopyImageToBufferInfo::new(render_image.clone(), staging.clone()))?;
+				let next_fence = fence.then_execute(context.queue.clone(), commands.build()?)?.then_signal_fence_and_flush()?;
 
-			dmabuf.create_params(params);
-			let ImageMemory::Normal(resource_memory) = framebuffer.memory() else {unreachable!()};
-			let ref resource_memory = resource_memory[0];
-			let device_memory = resource_memory.device_memory();
-			use rustix::fd::FromRawFd;
-			let fd = unsafe {std::os::fd::OwnedFd::from_raw_fd(device_memory.export_fd(ExternalMemoryHandleType::DmaBuf).unwrap())}; // FIXME: reuse
-			let pitch = size.x*4;
-			let modifiers = 0u64;
-			params.add(fd, 0, resource_memory.offset() as u32, pitch, (modifiers>>32) as u32, modifiers as u32);
-			let format = drm_fourcc::DrmFourcc::Xrgb8888;
-			params.create_immed(buffer_ref, size.x, size.y, format as u32, 0);
-			params.destroy();
-			window.surface.attach(&buffer_ref,0,0);
-			buffer_ref.destroy();
-			/*acquire_point += 1;
-			release_point += 1;
-			window.syncobj_surface.set_acquire_point(&wl_acquire, acquire_point);
-			window.syncobj_surface.set_release_point(&wl_release, release_point);*/
-			window.surface.damage_buffer(0, 0, size.x, size.y);
-			window.done = false;
-			let callback = window.callback.get_or_insert_with(|| server.new("callback"));
-			window.surface.frame(&callback);
+				shm_slots.rotate_left(1);
+				if shm_slots[0].as_ref().is_some_and(|s| s.extent != extent) {
+					shm_slots[0] = None;
+				}
+				let slot = shm_slots[0].get_or_insert_with(|| {
+					let fd = rustix::fs::memfd_create(c"ui-shm", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+					rustix::fs::ftruncate(&fd, byte_len as u64).unwrap();
+					let ptr = unsafe {
+						rustix::mm::mmap(
+							core::ptr::null_mut(),
+							byte_len,
+							rustix::mm::ProtFlags::READ | rustix::mm::ProtFlags::WRITE,
+							rustix::mm::MapFlags::SHARED,
+							&fd,
+							0,
+						).unwrap()
+					};
+					ShmSlot{fd, ptr, len: byte_len, extent}
+				});
 
-			next_fence.wait(None)?; // FIXME: use linux-drm-syncobj-v1 instead of waiting (but unsupported yet by niri: https://github.com/YaLTeR/niri/issues/843)
-			fence = next_fence.boxed();
+				next_fence.wait(None)?; // FIXME: use linux-drm-syncobj-v1 instead of waiting (but unsupported yet by niri: https://github.com/YaLTeR/niri/issues/843)
+				fence = next_fence.boxed();
 
-			window.surface.commit();
+				{
+					let src = staging.read()?;
+					let dst = unsafe { core::slice::from_raw_parts_mut(slot.ptr.cast::<u8>(), byte_len) };
+					dst.copy_from_slice(&src);
+				}
+
+				shm.create_pool(shm_pool, &slot.fd, byte_len as u32);
+				shm_pool.create_buffer(buffer_ref, 0, size.x, size.y, size.x * 4, shm::pool::Format::xrgb8888);
+				shm_pool.destroy();
+				window.surface.attach(&buffer_ref, 0, 0);
+				buffer_ref.destroy();
+				window.surface.damage_buffer(0, 0, size.x, size.y);
+				window.done = false;
+				let callback = window.callback.get_or_insert_with(|| server.new("callback"));
+				window.surface.frame(&callback);
+				window.surface.commit();
+			} else {
+				framebuffer.rotate_left(1);
+				if framebuffer[0].as_ref().is_some_and(|img| img.extent() != extent) {
+					framebuffer[0] = None;
+				}
+				let ref mut framebuffer = framebuffer[0];
+				let ref mut framebuffer = framebuffer.get_or_insert_with(|| Image::new(&dmabuf_memory_allocator, &ImageCreateInfo{
+					format,
+					extent,
+					usage: if linear_dmabuf_color_attachment { ImageUsage::COLOR_ATTACHMENT } else { ImageUsage::TRANSFER_DST },
+					tiling: ImageTiling::DrmFormatModifier,
+					drm_format_modifiers: &[0],
+					external_memory_handle_types: ExternalMemoryHandleTypes::DMA_BUF, ..default()
+				}, &AllocationCreateInfo{
+					allocate_preference: MemoryAllocatePreference::AlwaysAllocate,
+					..default()
+				}).unwrap());
+
+				if linear_dmabuf_color_attachment {
+					let target = ImageView::new_default(&framebuffer)?;
+					crate::time!(app.paint(&context, &mut commands, target, size, zero()))?;
+				} else {
+					if render_target.as_ref().is_some_and(|(img, _)| img.extent() != extent) {
+						render_target = None;
+					}
+					let (render_image, target) = render_target.get_or_insert_with(|| {
+						let image = Image::new(&context.memory_allocator, &ImageCreateInfo{
+							format,
+							extent,
+							usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::TRANSFER_SRC,
+							..default()
+						}, &default()).unwrap();
+						let view = ImageView::new_default(&image).unwrap();
+						(image, view)
+					});
+
+					crate::time!(app.paint(&context, &mut commands, target.clone(), size, zero()))?;
+					commands.copy_image(CopyImageInfo::new(render_image.clone(), framebuffer.clone()))?;
+				}
+				let next_fence = fence.then_execute(context.queue.clone(), commands.build()?)?.then_signal_fence_and_flush()?;
+
+				dmabuf.create_params(params);
+				let ImageMemory::Normal(resource_memory) = framebuffer.memory() else {unreachable!()};
+				let ref resource_memory = resource_memory[0];
+				let device_memory = resource_memory.device_memory();
+				use rustix::fd::FromRawFd;
+				let fd = unsafe {std::os::fd::OwnedFd::from_raw_fd(device_memory.export_fd(ExternalMemoryHandleType::DmaBuf).unwrap())}; // FIXME: reuse
+				let layout = framebuffer.subresource_layout(ImageAspect::MemoryPlane0, 0, 0);
+				let pitch = layout.row_pitch as u32;
+				let modifiers = 0u64;
+				params.add(fd, 0, (resource_memory.offset() + layout.offset) as u32, pitch, (modifiers>>32) as u32, modifiers as u32);
+				let format = drm_fourcc::DrmFourcc::Xrgb8888;
+				params.create_immed(buffer_ref, size.x, size.y, format as u32, 0);
+				params.destroy();
+				window.surface.attach(&buffer_ref,0,0);
+				buffer_ref.destroy();
+				/*acquire_point += 1;
+				release_point += 1;
+				window.syncobj_surface.set_acquire_point(&wl_acquire, acquire_point);
+				window.syncobj_surface.set_release_point(&wl_release, release_point);*/
+				window.surface.damage_buffer(0, 0, size.x, size.y);
+				window.done = false;
+				let callback = window.callback.get_or_insert_with(|| server.new("callback"));
+				window.surface.frame(&callback);
+
+				next_fence.wait(None)?; // FIXME: use linux-drm-syncobj-v1 instead of waiting (but unsupported yet by niri: https://github.com/YaLTeR/niri/issues/843)
+				fence = next_fence.boxed();
+
+				window.surface.commit();
+			}
 		}
 	} // {idle; event; draw;} loop
 }
