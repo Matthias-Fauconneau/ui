@@ -117,12 +117,8 @@ impl Server {
 	pub fn connect() -> Self {
 		let socket = rustix::net::socket(rustix::net::AddressFamily::UNIX, rustix::net::SocketType::STREAM, None).unwrap();
 		let addr = rustix::net::SocketAddrUnix::new(
-			[
-				std::env::var_os("XDG_RUNTIME_DIR").unwrap().to_str().unwrap(),
-				"/",
-				std::env::var_os("WAYLAND_DISPLAY").unwrap().to_str().unwrap(),
-			]
-			.concat(),
+			[std::env::var_os("XDG_RUNTIME_DIR").unwrap().to_str().unwrap(), "/", std::env::var_os("WAYLAND_DISPLAY").unwrap().to_str().unwrap()]
+				.concat(),
 		)
 		.unwrap();
 		rustix::net::connect(&socket, &addr).unwrap();
@@ -176,13 +172,8 @@ impl Server {
 			let mut buffer = vec![std::mem::MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(fds.len()))];
 			let mut buffer = rustix::net::SendAncillaryBuffer::new(&mut buffer);
 			assert!(buffer.push(ScmRights(fds)));
-			rustix::net::sendmsg(
-				&*self.server.borrow(),
-				&[rustix::io::IoSlice::new(&request)],
-				&mut buffer,
-				rustix::net::SendFlags::empty(),
-			)
-			.unwrap();
+			rustix::net::sendmsg(&*self.server.borrow(), &[rustix::io::IoSlice::new(&request)], &mut buffer, rustix::net::SendFlags::empty())
+				.unwrap();
 		} else {
 			if let Err(e) = {
 				let r = rustix::io::write(&*self.server.borrow(), &request);
@@ -312,7 +303,12 @@ pub(crate) mod buffer {
 			Self { server, id, width: 0, height: 0 }
 		}
 	}
-	impl Drop for Buffer<'_> { fn drop(&mut self) { self.server.request(self.id, Requests::destroy as u16, []) } }
+	impl Drop for Buffer<'_> {
+		fn drop(&mut self) {
+			assert!(self.width != 0 && self.height != 0);
+			self.server.request(self.id, Requests::destroy as u16, [])
+		}
+	}
 }
 pub use buffer::Buffer;
 
@@ -360,7 +356,12 @@ pub(crate) mod shm {
 				)
 			}
 		}
-		impl Drop for Pool<'_> { fn drop(&mut self) { self.server.request(self.id, Requests::destroy as u16, []) } }
+		impl Drop for Pool<'_> {
+			fn drop(&mut self) {
+				assert!(self.size != 0);
+				self.server.request(self.id, Requests::destroy as u16, [])
+			}
+		}
 	}
 	pub use pool::Pool;
 	impl Shm<'_> {
@@ -402,15 +403,17 @@ pub(crate) mod dmabuf {
 		pub struct Params<'t> {
 			pub(crate) server: &'t Server,
 			pub(crate) id: u32,
+			pub(crate) created: bool,
 		}
 		impl<'t> From<(&'t Server, u32)> for Params<'t> {
 			fn from((server, id): (&'t Server, u32)) -> Self {
-				Self { server, id }
+				Self { server, id, created: false }
 			}
 		}
 		impl Params<'_> {
 			#[track_caller]
 			pub fn add(&self, fd: impl rustix::fd::AsFd, plane_index: u32, offset: u32, stride: u32, modifier_hi: u32, modifier_lo: u32) {
+				assert!(self.created);
 				self.server.sendmsg(
 					self.id,
 					Requests::add as u16,
@@ -419,16 +422,18 @@ pub(crate) mod dmabuf {
 				)
 			}
 			pub fn create_immed(&self, buffer: &mut Buffer, width: u32, height: u32, format_: u32, flags: u32) {
+				assert!(self.created);
 				buffer.width = width;
 				buffer.height = height;
-				self.server.request(
-					self.id,
-					Requests::create_immed as u16,
-					[UInt(buffer.id), UInt(width), UInt(height), UInt(format_), UInt(flags)],
-				)
+				self.server.request(self.id, Requests::create_immed as u16, [UInt(buffer.id), UInt(width), UInt(height), UInt(format_), UInt(flags)])
 			}
 		}
-		impl Drop for Params<'_> { fn drop(&mut self) { self.server.request(self.id, Requests::destroy as u16, []) } }
+		impl Drop for Params<'_> {
+			fn drop(&mut self) {
+				assert!(self.created);
+				self.server.request(self.id, Requests::destroy as u16, [])
+			}
+		}
 	}
 	pub use params::Params;
 	// feedback: destroy; done, format_table(fd, size), main_device(device), tranche_done, tranche_target_device(device), tranche_formats, tranche_flags(flags)
@@ -453,12 +458,17 @@ pub(crate) mod dmabuf {
 				Self { server, id }
 			}
 		}
-		impl Drop for Feedback<'_> { fn drop(&mut self) { self.server.request(self.id, Requests::destroy as u16, []) } }
+		impl Drop for Feedback<'_> {
+			fn drop(&mut self) {
+				self.server.request(self.id, Requests::destroy as u16, [])
+			}
+		}
 	}
 	pub use feedback::Feedback;
 	impl DMABuf<'_> {
 		#[track_caller]
-		pub fn create_params(&self, params: &Params) {
+		pub fn create_params(&self, params: &mut Params) {
+			params.created = true;
 			self.server.request(self.id, Requests::create_params as u16, [UInt(params.id)])
 		}
 		#[track_caller]
@@ -793,7 +803,11 @@ pub(crate) mod syncobj {
 			self.server.sendmsg(self.id, Requests::import_timeline as u16, [UInt(timeline.id)], Some(fd.as_fd()))
 		}
 	}
-	impl Drop for SyncObj<'_> { fn drop(&mut self) { self.server.request(self.id, Requests::destroy as u16, []) } }
+	impl Drop for SyncObj<'_> {
+		fn drop(&mut self) {
+			self.server.request(self.id, Requests::destroy as u16, [])
+		}
+	}
 }
 //pub use syncobj::SyncObj;
 
@@ -812,7 +826,11 @@ pub(crate) mod syncobj_timeline {
 			Self { server, id }
 		}
 	}
-	impl Drop for Timeline<'_> { fn drop(&mut self) { self.server.request(self.id, Requests::destroy as u16, []) } }
+	impl Drop for Timeline<'_> {
+		fn drop(&mut self) {
+			self.server.request(self.id, Requests::destroy as u16, [])
+		}
+	}
 }
 pub use syncobj_timeline::Timeline;
 
@@ -835,21 +853,17 @@ pub(crate) mod syncobj_surface {
 	}
 	impl SyncObjSurface<'_> {
 		pub fn set_acquire_point(&self, timeline: &Timeline, point: u64) {
-			self.server.request(
-				self.id,
-				Requests::set_acquire_point as u16,
-				[UInt(timeline.id), UInt((point >> 32) as u32), UInt(point as u32)],
-			);
+			self.server.request(self.id, Requests::set_acquire_point as u16, [UInt(timeline.id), UInt((point >> 32) as u32), UInt(point as u32)]);
 		}
 		pub fn set_release_point(&self, timeline: &Timeline, point: u64) {
-			self.server.request(
-				self.id,
-				Requests::set_release_point as u16,
-				[UInt(timeline.id), UInt((point >> 32) as u32), UInt(point as u32)],
-			);
+			self.server.request(self.id, Requests::set_release_point as u16, [UInt(timeline.id), UInt((point >> 32) as u32), UInt(point as u32)]);
 		}
 	}
-	impl Drop for SyncObjSurface<'_> { fn drop(&mut self) { self.server.request(self.id, Requests::destroy as u16, []) } }
+	impl Drop for SyncObjSurface<'_> {
+		fn drop(&mut self) {
+			self.server.request(self.id, Requests::destroy as u16, [])
+		}
+	}
 }
 pub use syncobj_surface::SyncObjSurface;
 

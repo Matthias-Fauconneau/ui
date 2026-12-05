@@ -10,38 +10,34 @@ use wayland::*;
 use {
 	std::sync::Arc,
 	vulkano::{
+		VulkanLibrary,
 		buffer::{Buffer as VkBuffer, BufferCreateInfo, BufferUsage, Subbuffer},
 		command_buffer::{
-			allocator::StandardCommandBufferAllocator, AutoCommandBufferBuilder, CommandBufferUsage, CopyImageInfo, CopyImageToBufferInfo,
-			PrimaryCommandBufferAbstract,
+			AutoCommandBufferBuilder, CommandBufferUsage, CopyImageInfo, CopyImageToBufferInfo, PrimaryCommandBufferAbstract,
+			allocator::StandardCommandBufferAllocator,
 		},
 		descriptor_set::allocator::StandardDescriptorSetAllocator,
-		device::{physical::PhysicalDeviceType, Device, DeviceCreateInfo, DeviceExtensions, DeviceFeatures, QueueCreateInfo, QueueFlags},
+		device::{Device, DeviceCreateInfo, DeviceExtensions, DeviceFeatures, QueueCreateInfo, QueueFlags, physical::PhysicalDeviceType},
 		format::{Format, FormatFeatures},
-		image::{view::ImageView, Image, ImageAspect, ImageCreateInfo, ImageMemory, ImageTiling, ImageUsage},
+		image::{Image, ImageAspect, ImageCreateInfo, ImageMemory, ImageTiling, ImageUsage, view::ImageView},
 		instance::{Instance, InstanceCreateInfo, InstanceExtensions},
 		memory::{
+			ExternalMemoryHandleType, ExternalMemoryHandleTypes,
 			allocator::{
 				AllocationCreateInfo, GenericMemoryAllocatorCreateInfo, MemoryAllocatePreference, MemoryTypeFilter, StandardMemoryAllocator,
 			},
-			ExternalMemoryHandleType, ExternalMemoryHandleTypes,
 		},
 		sync::future::GpuFuture, //, semaphore::{Semaphore, SemaphoreCreateInfo, SemaphoreType, ExternalSemaphoreHandleTypes, ExternalSemaphoreHandleType}}
-		VulkanLibrary,
 	},
 };
 
-use crate::vulkan::{default, Commands, Context};
+use crate::vulkan::{Commands, Context, default};
 
 pub fn new_trigger() -> rustix::io::Result<std::os::fd::OwnedFd> {
 	rustix::event::eventfd(0, rustix::event::EventfdFlags::empty())
 }
 pub fn trigger(fd: impl std::os::fd::AsFd) -> rustix::io::Result<()> {
-	if rustix::io::write(fd, &1u64.to_ne_bytes())? != 8 {
-		Err(rustix::io::Errno::XFULL)
-	} else {
-		Ok(())
-	}
+	if rustix::io::write(fd, &1u64.to_ne_bytes())? != 8 { Err(rustix::io::Errno::XFULL) } else { Ok(()) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,8 +65,7 @@ pub fn run_with_gpu<'t>(
 	run_with_trigger_and_gpu(new_trigger()?, title, gpu, app)
 }
 pub fn run_with_trigger<'t>(
-	trigger: impl std::os::fd::AsFd, title: &str,
-	app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget + 't>> + 't>,
+	trigger: impl std::os::fd::AsFd, title: &str, app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget + 't>> + 't>,
 ) -> Result {
 	run_with_trigger_and_gpu(trigger, title, GpuPreference::Integrated, app)
 }
@@ -106,10 +101,8 @@ pub fn run_with_trigger_and_gpu<'t>(
 	let (_, physical_device, queue_family_index) = candidates.into_iter().next().unwrap();
 
 	let format = Format::B8G8R8A8_SRGB; // B8G8R8_SRGB is not compatible as dmabuf color attachment
-	let linear_dmabuf_color_attachment = physical_device
-		.format_properties(format)
-		.format_features(ImageTiling::DrmFormatModifier, &[0])
-		.contains(FormatFeatures::COLOR_ATTACHMENT);
+	let linear_dmabuf_color_attachment =
+		physical_device.format_properties(format).format_features(ImageTiling::DrmFormatModifier, &[0]).contains(FormatFeatures::COLOR_ATTACHMENT);
 	let (device, queues) = Device::new(
 		&physical_device,
 		&DeviceCreateInfo {
@@ -124,10 +117,8 @@ pub fn run_with_trigger_and_gpu<'t>(
 	let ref memory_types = physical_device.memory_properties().memory_types;
 	let ref export_handle_types = vec![ExternalMemoryHandleTypes::DMA_BUF; memory_types.len()];
 	let ref block_sizes = vec![256 * 1024 * 1024; memory_types.len()];
-	let dmabuf_memory_allocator = Arc::new(StandardMemoryAllocator::new(
-		&device,
-		&GenericMemoryAllocatorCreateInfo { block_sizes, export_handle_types, ..default() },
-	));
+	let dmabuf_memory_allocator =
+		Arc::new(StandardMemoryAllocator::new(&device, &GenericMemoryAllocatorCreateInfo { block_sizes, export_handle_types, ..default() }));
 	let ref mut context = Context {
 		memory_allocator: Arc::new(StandardMemoryAllocator::new(&device, &default())),
 		command_buffer_allocator: Arc::new(StandardCommandBufferAllocator::new(&device, &default())),
@@ -268,7 +259,7 @@ pub fn run_with_trigger_and_gpu<'t>(
 			CommandBufferUsage::OneTimeSubmit,
 		)?;
 		let mut need_paint = app.event(context, &mut commands, size, &mut EventContext { modifiers_state }, &Event::Idle).unwrap(); // determines whether to wait for events
-																																	// could also trigger eventfd instead
+		// could also trigger eventfd instead
 		loop {
 			let events = {
 				use rustix::event::{PollFd, PollFlags};
@@ -276,7 +267,7 @@ pub fn run_with_trigger_and_gpu<'t>(
 				let mut fds = vec![PollFd::new(server, PollFlags::IN), PollFd::new(trigger, PollFlags::IN)];
 				//if let Some(evdev) = evdev.as_ref() { fds.push(PollFd::new(evdev, PollFlags::IN)); }
 				if !repeat.is_empty() {
-					use rustix::time::{timerfd_settime, Itimerspec, TimerfdTimerFlags, Timespec};
+					use rustix::time::{Itimerspec, TimerfdTimerFlags, Timespec, timerfd_settime};
 					timerfd_settime(
 						&timerfd,
 						TimerfdTimerFlags::ABSTIME,
@@ -299,10 +290,7 @@ pub fn run_with_trigger_and_gpu<'t>(
 						server.args(types![UInt, String, UInt]);
 					} else if id == display.id && opcode == display::error {
 						let [UInt(id), UInt(code), String(message)] = server.args(types![UInt, UInt, String]) else { unreachable!() };
-						panic!(
-							"{id} {code} {message} {:?}",
-							server.names.lock()
-						);
+						panic!("{id} {code} {message} {:?}", server.names.lock());
 					} else if id == display.id && opcode == display::delete_id {
 						let [UInt(id)] = server.args(types![UInt]) else { unreachable!() };
 						if window.callback.as_ref().is_some_and(|callback| id == callback.id) {
@@ -381,7 +369,10 @@ pub fn run_with_trigger_and_gpu<'t>(
 						let [UInt(factor)] = server.args(types![UInt]) else { unreachable!() };
 						scale_factor = factor;
 						window.surface.set_buffer_scale(scale_factor);
-					} else if let Some(buffer) = buffer.as_ref() && id == buffer.id && opcode == buffer::release {
+					} else if let Some(buffer) = buffer.as_ref()
+						&& id == buffer.id
+						&& opcode == buffer::release
+					{
 					} else if id == pointer.id && opcode == pointer::enter {
 						let [UInt(_), _, Int(x), Int(y)] = server.args(types![UInt, UInt, Int, Int]) else { unreachable!() };
 						pointer_position = xy { x: (x * scale_factor as i32) >> 8, y: (y * scale_factor as i32) >> 8 };
@@ -417,8 +408,7 @@ pub fn run_with_trigger_and_gpu<'t>(
 						let [_, UInt(axis), Int(value)] = server.args(types![UInt, UInt, Int]) else { unreachable!() };
 						if axis == 0 && value != 0 {
 							let delta = if (value >> 8) != 0 { value >> 8 } else { value.signum() };
-							need_paint |=
-								app.event(context, &mut commands, size, &mut EventContext { modifiers_state }, &Event::Scroll(delta))?;
+							need_paint |= app.event(context, &mut commands, size, &mut EventContext { modifiers_state }, &Event::Scroll(delta))?;
 						}
 					} else if id == pointer.id && opcode == pointer::frame {
 						server.args([]);
@@ -444,26 +434,23 @@ pub fn run_with_trigger_and_gpu<'t>(
 						let [UInt(serial)] = server.args(types![UInt]) else { unreachable!() };
 						wm_base.pong(serial);
 					} else if id == keyboard.id && opcode == keyboard::key {
-						let [_serial, UInt(_key_time), UInt(key), UInt(state)] = server.args(types![UInt, UInt, UInt, UInt]) else {
-							unreachable!()
-						};
+						let [_serial, UInt(_key_time), UInt(key), UInt(state)] = server.args(types![UInt, UInt, UInt, UInt]) else { unreachable!() };
 						if key == 1 {
 							return Ok(());
 						}
 						#[allow(non_upper_case_globals)]
 						const usb_hid_usage_table: [char; 126] = [
-							'\0', '⎋', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '⌫', '\t', 'q', 'w', 'e', 'r', 't', 'y',
-							'u', 'i', 'o', 'p', '{', '}', '\n', '⌃', 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', '⇧',
-							'\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', '⇧', '\0', '⎇', ' ', '⇪', '\u{F701}', '\u{F702}',
-							'\u{F703}', '\u{F704}', '\u{F705}', '\u{F706}', '\u{F707}', '\u{F708}', '\u{F709}', '\u{F70A}', '\0', '\0',
-							'\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0',
-							'\u{F70B}', '\u{F70C}', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '⎙', '⎄', ' ', '⇤', '↑', '⇞', '←', '→',
-							'⇥', '↓', '⇟', '⎀', '⌦', '\u{F701}', '🔇', '🕩', '🕪', '⏻', '=', '±', '⏯', '🔎', ',', '\0', '\0', '¥', '⌘',
+							'\0', '⎋', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '⌫', '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i',
+							'o', 'p', '{', '}', '\n', '⌃', 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', '⇧', '\\', 'z', 'x', 'c',
+							'v', 'b', 'n', 'm', ',', '.', '/', '⇧', '\0', '⎇', ' ', '⇪', '\u{F701}', '\u{F702}', '\u{F703}', '\u{F704}', '\u{F705}',
+							'\u{F706}', '\u{F707}', '\u{F708}', '\u{F709}', '\u{F70A}', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0',
+							'\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\0', '\u{F70B}', '\u{F70C}', '\0', '\0', '\0', '\0', '\0', '\0',
+							'\0', '\0', '⎙', '⎄', ' ', '⇤', '↑', '⇞', '←', '→', '⇥', '↓', '⇟', '⎀', '⌦', '\u{F701}', '🔇', '🕩', '🕪', '⏻', '=', '±',
+							'⏯', '🔎', ',', '\0', '\0', '¥', '⌘',
 						];
 						let key = usb_hid_usage_table[key as usize];
 						if state > 0 {
-							need_paint |=
-								app.event(context, &mut commands, size, &mut EventContext { modifiers_state }, &Event::Key(key))?;
+							need_paint |= app.event(context, &mut commands, size, &mut EventContext { modifiers_state }, &Event::Key(key))?;
 							let rustix::time::Timespec { tv_sec, tv_nsec } = rustix::time::clock_gettime(rustix::time::ClockId::Realtime);
 							msec = (tv_sec as u64 * 1000 + tv_nsec as u64 / 1000000) + 150;
 							if !repeat.contains(&key) {
@@ -694,12 +681,7 @@ pub fn run_with_trigger_and_gpu<'t>(
 					let (render_image, target) = render_target.get_or_insert_with(|| {
 						let image = Image::new(
 							&context.memory_allocator,
-							&ImageCreateInfo {
-								format,
-								extent,
-								usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::TRANSFER_SRC,
-								..default()
-							},
+							&ImageCreateInfo { format, extent, usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::TRANSFER_SRC, ..default() },
 							&default(),
 						)
 						.unwrap();
@@ -722,7 +704,8 @@ pub fn run_with_trigger_and_gpu<'t>(
 					let layout = framebuffer.subresource_layout(ImageAspect::MemoryPlane0, 0, 0);
 					let pitch = layout.row_pitch as u32;
 					let modifiers = 0u64;
-					let ref params: dmabuf::Params = server.new("params");
+					let ref mut params: dmabuf::Params = server.new("params");
+					dmabuf.create_params(params);
 					params.add(fd, 0, (resource_memory.offset() + layout.offset) as u32, pitch, (modifiers >> 32) as u32, modifiers as u32);
 					let format = drm_fourcc::DrmFourcc::Xrgb8888;
 					let mut buffer = server.new("buffer");
