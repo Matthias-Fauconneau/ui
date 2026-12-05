@@ -13,8 +13,8 @@ use {
 		VulkanLibrary,
 		buffer::{Buffer as VkBuffer, BufferCreateInfo, BufferUsage, Subbuffer},
 		command_buffer::{
-			AutoCommandBufferBuilder, CommandBufferUsage, CopyImageInfo, CopyImageToBufferInfo, PrimaryCommandBufferAbstract,
-			allocator::StandardCommandBufferAllocator,
+			AutoCommandBufferBuilder, CommandBufferSubmitInfo, CommandBufferUsage, CopyImageInfo, CopyImageToBufferInfo,
+			PrimaryAutoCommandBuffer, PrimaryCommandBufferAbstract, SubmitInfo, allocator::StandardCommandBufferAllocator,
 		},
 		descriptor_set::allocator::StandardDescriptorSetAllocator,
 		device::{Device, DeviceCreateInfo, DeviceExtensions, DeviceFeatures, QueueCreateInfo, QueueFlags, physical::PhysicalDeviceType},
@@ -27,7 +27,10 @@ use {
 				AllocationCreateInfo, GenericMemoryAllocatorCreateInfo, MemoryAllocatePreference, MemoryTypeFilter, StandardMemoryAllocator,
 			},
 		},
-		sync::future::GpuFuture, //, semaphore::{Semaphore, SemaphoreCreateInfo, SemaphoreType, ExternalSemaphoreHandleTypes, ExternalSemaphoreHandleType}}
+		sync::{
+			fence::{ExternalFenceHandleType, ExternalFenceHandleTypes, Fence, FenceCreateInfo},
+			future::GpuFuture,
+		},
 	},
 };
 
@@ -82,6 +85,7 @@ pub fn run_with_trigger_and_gpu<'t>(
 		ext_external_memory_dma_buf: true,
 		ext_dynamic_rendering_unused_attachments: true,
 		khr_timeline_semaphore: true,
+		khr_external_fence_fd: true,
 		..default()
 	};
 	// FIXME: select from wayland dmabuf feedback when GpuPreference is not explicit
@@ -210,27 +214,77 @@ pub fn run_with_trigger_and_gpu<'t>(
 	syncobj.import_timeline(&wl_release, unsafe{std::os::fd::BorrowedFd::borrow_raw(release_fd)});
 	let _drm_release = drm.fd_to_syncobj(unsafe{std::os::fd::BorrowedFd::borrow_raw(release_fd)})?;*/
 
-	let mut fence = commands.build()?.execute(context.queue.clone())?.then_signal_fence_and_flush()?.boxed();
+	commands.build()?.execute(context.queue.clone())?.then_signal_fence_and_flush()?.wait(None)?;
 
-	let mut pool: Option<shm::Pool> = None;
-	let mut buffer: Option<Buffer> = None;
-	let mut framebuffer: [Option<Arc<Image>>; 3] = [None, None, None];
-	let mut render_target: Option<(Arc<Image>, Arc<ImageView>)> = None;
-	struct ShmSlot {
-		fd: std::os::fd::OwnedFd,
+	#[repr(C)]
+	struct DmaBufImportSyncFile {
+		flags: u32,
+		fd: i32,
+	}
+	const DMA_BUF_SYNC_WRITE: u32 = 1 << 1;
+	const DMA_BUF_IOCTL_IMPORT_SYNC_FILE: rustix::ioctl::Opcode = rustix::ioctl::opcode::write::<DmaBufImportSyncFile>(b'b', 3);
+	let import_sync_file = |dmabuf_fd: &std::os::fd::OwnedFd, sync_fd: &std::os::fd::OwnedFd| -> rustix::io::Result<()> {
+		use std::os::fd::AsRawFd;
+		let ctl = unsafe {
+			rustix::ioctl::Setter::<DMA_BUF_IOCTL_IMPORT_SYNC_FILE, DmaBufImportSyncFile>::new(DmaBufImportSyncFile {
+				flags: DMA_BUF_SYNC_WRITE,
+				fd: sync_fd.as_raw_fd(),
+			})
+		};
+		unsafe { rustix::ioctl::ioctl(dmabuf_fd, ctl) }
+	};
+	let submit_with_sync_fd = |cmd: &Arc<PrimaryAutoCommandBuffer>, fence: &Arc<Fence>| -> Result<std::os::fd::OwnedFd> {
+		use std::os::fd::FromRawFd;
+		unsafe {
+			context.queue.with(|mut q| {
+				q.submit(&[SubmitInfo { command_buffers: &[CommandBufferSubmitInfo::new(cmd.as_raw())], ..default() }], Some(fence))
+			})
+		}?;
+		Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fence.export_fd(ExternalFenceHandleType::SyncFd)?) })
+	};
+
+	struct DmabufSlot<'t> {
+		image: Arc<Image>,
+		dmabuf_fd: std::os::fd::OwnedFd,
+		buffer: Buffer<'t>,
+		render_target: Option<(Arc<Image>, Arc<ImageView>)>,
+		fence: Arc<Fence>,
+		in_flight: Option<(Arc<PrimaryAutoCommandBuffer>, std::os::fd::OwnedFd)>,
+		released: bool,
+	}
+	let mut dmabuf_slots: [Option<DmabufSlot>; 3] = [None, None, None];
+	struct ShmSlot<'t> {
+		_fd: std::os::fd::OwnedFd,
 		ptr: *mut core::ffi::c_void,
 		len: usize,
 		extent: [u32; 3],
+		_pool: shm::Pool<'t>,
+		buffer: Buffer<'t>,
+		fence: Arc<Fence>,
+		cmd: Option<Arc<PrimaryAutoCommandBuffer>>,
+		released: bool,
 	}
-	impl Drop for ShmSlot {
+	let wait_sync_fd = |sync_fd: &std::os::fd::OwnedFd| -> rustix::io::Result<()> {
+		use rustix::event::{PollFd, PollFlags};
+		let mut fds = [PollFd::new(sync_fd, PollFlags::IN)];
+		rustix::event::poll(&mut fds, None)?;
+		Ok(())
+	};
+	impl Drop for ShmSlot<'_> {
 		fn drop(&mut self) {
 			unsafe {
 				let _ = rustix::mm::munmap(self.ptr, self.len);
 			}
 		}
 	}
+	struct PendingShm {
+		sync_fd: std::os::fd::OwnedFd,
+		byte_len: usize,
+	}
 	let mut shm_slots: [Option<ShmSlot>; 3] = [None, None, None];
+	let mut shm_render_target: Option<(Arc<Image>, Arc<ImageView>)> = None;
 	let mut shm_staging: Option<Subbuffer<[u8]>> = None;
+	let mut pending_shm: Option<PendingShm> = None;
 	let (primary_dev, render_dev, is_discrete) = {
 		let p = physical_device.properties();
 		(
@@ -261,12 +315,22 @@ pub fn run_with_trigger_and_gpu<'t>(
 		let mut need_paint = app.event(context, &mut commands, size, &mut EventContext { modifiers_state }, &Event::Idle).unwrap(); // determines whether to wait for events
 		// could also trigger eventfd instead
 		loop {
-			let events = {
+			let use_shm = compositor_same_gpu == Some(false) || (compositor_same_gpu.is_none() && is_discrete);
+			let can_start_paint = window.can_paint
+				&& window.done
+				&& need_paint
+				&& window.callback.is_none()
+				&& if use_shm {
+					pending_shm.is_none() && shm_slots[1].as_ref().is_none_or(|s| s.released)
+				} else {
+					dmabuf_slots[1].as_ref().is_none_or(|s| s.released)
+				};
+			let (events, timer_idx, shm_sync_idx) = {
 				use rustix::event::{PollFd, PollFlags};
 				let server = &*server.server.borrow();
 				let mut fds = vec![PollFd::new(server, PollFlags::IN), PollFd::new(trigger, PollFlags::IN)];
 				//if let Some(evdev) = evdev.as_ref() { fds.push(PollFd::new(evdev, PollFlags::IN)); }
-				if !repeat.is_empty() {
+				let timer_idx = if !repeat.is_empty() {
 					use rustix::time::{Itimerspec, TimerfdTimerFlags, Timespec, timerfd_settime};
 					timerfd_settime(
 						&timerfd,
@@ -277,10 +341,19 @@ pub fn run_with_trigger_and_gpu<'t>(
 						},
 					)?;
 					fds.push(PollFd::new(&timerfd, PollFlags::IN));
+					Some(fds.len() - 1)
+				} else {
+					None
+				};
+				let shm_sync_idx = if let Some(pending) = pending_shm.as_ref() {
+					fds.push(PollFd::new(&pending.sync_fd, PollFlags::IN));
+					Some(fds.len() - 1)
+				} else {
+					None
 				};
 				let zero = default();
-				rustix::event::poll(&mut fds, if window.can_paint && window.done && need_paint { Some(&zero) } else { None }).unwrap();
-				fds.iter().map(|fd| fd.revents().contains(PollFlags::IN)).collect::<Box<_>>()
+				rustix::event::poll(&mut fds, if can_start_paint { Some(&zero) } else { None }).unwrap();
+				(fds.iter().map(|fd| fd.revents().contains(PollFlags::IN)).collect::<Box<_>>(), timer_idx, shm_sync_idx)
 			};
 			if events[0] {
 				if let Some((Message { id, opcode, .. }, _any_fd)) = message(&*server.server.borrow()) {
@@ -369,9 +442,25 @@ pub fn run_with_trigger_and_gpu<'t>(
 						let [UInt(factor)] = server.args(types![UInt]) else { unreachable!() };
 						scale_factor = factor;
 						window.surface.set_buffer_scale(scale_factor);
-					} else if let Some(buffer) = buffer.as_ref()
-						&& id == buffer.id
-						&& opcode == buffer::release
+					} else if opcode == buffer::release
+						&& dmabuf_slots.iter_mut().flatten().any(|s| {
+							if s.buffer.id == id {
+								s.released = true;
+								true
+							} else {
+								false
+							}
+						})
+					{
+					} else if opcode == buffer::release
+						&& shm_slots.iter_mut().flatten().any(|s| {
+							if s.buffer.id == id {
+								s.released = true;
+								true
+							} else {
+								false
+							}
+						})
 					{
 					} else if id == pointer.id && opcode == pointer::enter {
 						let [UInt(_), _, Int(x), Int(y)] = server.args(types![UInt, UInt, Int, Int]) else { unreachable!() };
@@ -546,7 +635,25 @@ pub fn run_with_trigger_and_gpu<'t>(
 					}
 					continue;
 				}*/
-				if events.len() > 2 && events[2] {
+				if shm_sync_idx.is_some_and(|i| events[i]) {
+					let PendingShm { sync_fd: _, byte_len } = pending_shm.take().unwrap();
+					let slot = shm_slots[0].as_mut().unwrap();
+					slot.cmd = None;
+					{
+						let src = shm_staging.as_ref().unwrap().read()?;
+						let dst = unsafe { core::slice::from_raw_parts_mut(slot.ptr.cast::<u8>(), byte_len) };
+						dst.copy_from_slice(&src);
+					}
+					window.surface.attach(&slot.buffer, 0, 0);
+					window.surface.damage_buffer(0, 0, slot.extent[0], slot.extent[1]);
+					window.done = false;
+					let callback = window.callback.get_or_insert_with(|| server.new("callback"));
+					window.surface.frame(&callback);
+					slot.released = false;
+					window.surface.commit();
+					continue;
+				}
+				if timer_idx.is_some_and(|i| events[i]) {
 					for &key in &repeat {
 						need_paint |= app.event(
 							context,
@@ -562,14 +669,22 @@ pub fn run_with_trigger_and_gpu<'t>(
 				break;
 			}
 		} // event loop
-		if need_paint && size.x > 0 && size.y > 0 && window.callback.is_none() {
+		let use_shm = compositor_same_gpu == Some(false) || (compositor_same_gpu.is_none() && is_discrete);
+		if need_paint
+			&& size.x > 0
+			&& size.y > 0
+			&& window.callback.is_none()
+			&& if use_shm {
+				pending_shm.is_none() && shm_slots[1].as_ref().is_none_or(|s| s.released)
+			} else {
+				dmabuf_slots[1].as_ref().is_none_or(|s| s.released)
+			} {
 			let extent = [size.x, size.y, 1];
-			let use_shm = compositor_same_gpu == Some(false) || (compositor_same_gpu.is_none() && is_discrete);
 			if use_shm {
-				if render_target.as_ref().is_some_and(|(img, _)| img.extent() != extent) {
-					render_target = None;
+				if shm_render_target.as_ref().is_some_and(|(img, _)| img.extent() != extent) {
+					shm_render_target = None;
 				}
-				let (render_image, target) = render_target.get_or_insert_with(|| {
+				let (render_image, target) = shm_render_target.get_or_insert_with(|| {
 					let image = Image::new(
 						&context.memory_allocator,
 						&ImageCreateInfo { format, extent, usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::TRANSFER_SRC, ..default() },
@@ -596,10 +711,6 @@ pub fn run_with_trigger_and_gpu<'t>(
 					.unwrap()
 				});
 
-				crate::time!(app.paint(&context, &mut commands, target.clone(), size, zero()))?;
-				commands.copy_image_to_buffer(CopyImageToBufferInfo::new(render_image.clone(), staging.clone()))?;
-				let next_fence = fence.then_execute(context.queue.clone(), commands.build()?)?.then_signal_fence_and_flush()?;
-
 				shm_slots.rotate_left(1);
 				if shm_slots[0].as_ref().is_some_and(|s| s.extent != extent) {
 					shm_slots[0] = None;
@@ -618,44 +729,35 @@ pub fn run_with_trigger_and_gpu<'t>(
 						)
 						.unwrap()
 					};
-					ShmSlot { fd, ptr, len: byte_len, extent }
-				});
-
-				next_fence.wait(None)?; // FIXME: use linux-drm-syncobj-v1 instead of waiting (but unsupported yet by niri: https://github.com/YaLTeR/niri/issues/843)
-				fence = next_fence.boxed();
-
-				{
-					let src = staging.read()?;
-					let dst = unsafe { core::slice::from_raw_parts_mut(slot.ptr.cast::<u8>(), byte_len) };
-					dst.copy_from_slice(&src);
-				}
-
-				pool.take_if(|p| p.size != byte_len);
-				let shm_pool = pool.get_or_insert_with(|| {
 					let mut pool = server.new("shm_pool");
-					shm.create_pool(&mut pool, &slot.fd, byte_len);
-					pool
-				});
-				buffer.take_if(|p| p.width != size.x && p.height != size.y);
-				let buffer = buffer.get_or_insert_with(|| {
+					shm.create_pool(&mut pool, &fd, byte_len);
 					let mut buffer = server.new("buffer");
-					shm_pool.create_buffer(&mut buffer, 0, size.x, size.y, size.x * 4, shm::pool::Format::xrgb8888);
-					buffer
+					pool.create_buffer(&mut buffer, 0, size.x, size.y, size.x * 4, shm::pool::Format::xrgb8888);
+					let fence = Arc::new(
+						Fence::new(&context.device, &FenceCreateInfo { export_handle_types: ExternalFenceHandleTypes::SYNC_FD, ..default() })
+							.unwrap(),
+					);
+					ShmSlot { _fd: fd, ptr, len: byte_len, extent, _pool: pool, buffer, fence, cmd: None, released: true }
 				});
-				window.surface.attach(&*buffer, 0, 0);
-				window.surface.damage_buffer(0, 0, size.x, size.y);
-				window.done = false;
-				let callback = window.callback.get_or_insert_with(|| server.new("callback"));
-				window.surface.frame(&callback);
-				window.surface.commit();
+				slot.cmd = None;
+
+				crate::time!(app.paint(&context, &mut commands, target.clone(), size, zero()))?;
+				commands.copy_image_to_buffer(CopyImageToBufferInfo::new(render_image.clone(), staging.clone()))?;
+				let cmd = commands.build()?;
+				let sync_fd = submit_with_sync_fd(&cmd, &slot.fence)?;
+				slot.cmd = Some(cmd);
+				pending_shm = Some(PendingShm { sync_fd, byte_len });
 			} else {
-				framebuffer.rotate_left(1);
-				if framebuffer[0].as_ref().is_some_and(|img| img.extent() != extent) {
-					framebuffer[0] = None;
+				dmabuf_slots.rotate_left(1);
+				if dmabuf_slots[0].as_ref().is_some_and(|s| s.image.extent() != extent) {
+					if let Some(mut slot) = dmabuf_slots[0].take()
+						&& let Some((_cmd, sync_fd)) = slot.in_flight.take()
+					{
+						wait_sync_fd(&sync_fd)?;
+					}
 				}
-				let ref mut framebuffer = framebuffer[0];
-				let ref mut framebuffer = framebuffer.get_or_insert_with(|| {
-					Image::new(
+				let slot = dmabuf_slots[0].get_or_insert_with(|| {
+					let image = Image::new(
 						&dmabuf_memory_allocator,
 						&ImageCreateInfo {
 							format,
@@ -668,17 +770,43 @@ pub fn run_with_trigger_and_gpu<'t>(
 						},
 						&AllocationCreateInfo { allocate_preference: MemoryAllocatePreference::AlwaysAllocate, ..default() },
 					)
-					.unwrap()
+					.unwrap();
+					let ImageMemory::Normal(resource_memory) = image.memory() else { unreachable!() };
+					let ref resource_memory = resource_memory[0];
+					let device_memory = resource_memory.device_memory();
+					use rustix::fd::FromRawFd;
+					let dmabuf_fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(device_memory.export_fd(ExternalMemoryHandleType::DmaBuf).unwrap()) };
+					let layout = image.subresource_layout(ImageAspect::MemoryPlane0, 0, 0);
+					let pitch = layout.row_pitch as u32;
+					let modifiers = 0u64;
+					let ref mut params: dmabuf::Params = server.new("params");
+					dmabuf.create_params(params);
+					params.add(
+						dmabuf_fd.try_clone().unwrap(),
+						0,
+						(resource_memory.offset() + layout.offset) as u32,
+						pitch,
+						(modifiers >> 32) as u32,
+						modifiers as u32,
+					);
+					let format = drm_fourcc::DrmFourcc::Xrgb8888;
+					let mut buffer = server.new("buffer");
+					params.create_immed(&mut buffer, size.x, size.y, format as u32, 0);
+					let fence = Arc::new(
+						Fence::new(&context.device, &FenceCreateInfo { export_handle_types: ExternalFenceHandleTypes::SYNC_FD, ..default() })
+							.unwrap(),
+					);
+					DmabufSlot { image, dmabuf_fd, buffer, render_target: None, fence, in_flight: None, released: true }
 				});
+				if let Some((_cmd, sync_fd)) = slot.in_flight.take() {
+					wait_sync_fd(&sync_fd)?;
+				}
 
 				if linear_dmabuf_color_attachment {
-					let target = ImageView::new_default(&framebuffer)?;
+					let target = ImageView::new_default(&slot.image)?;
 					crate::time!(app.paint(&context, &mut commands, target, size, zero()))?;
 				} else {
-					if render_target.as_ref().is_some_and(|(img, _)| img.extent() != extent) {
-						render_target = None;
-					}
-					let (render_image, target) = render_target.get_or_insert_with(|| {
+					let (render_image, target) = slot.render_target.get_or_insert_with(|| {
 						let image = Image::new(
 							&context.memory_allocator,
 							&ImageCreateInfo { format, extent, usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::TRANSFER_SRC, ..default() },
@@ -690,41 +818,25 @@ pub fn run_with_trigger_and_gpu<'t>(
 					});
 
 					crate::time!(app.paint(&context, &mut commands, target.clone(), size, zero()))?;
-					commands.copy_image(CopyImageInfo::new(render_image.clone(), framebuffer.clone()))?;
+					commands.copy_image(CopyImageInfo::new(render_image.clone(), slot.image.clone()))?;
 				}
-				let next_fence = fence.then_execute(context.queue.clone(), commands.build()?)?.then_signal_fence_and_flush()?;
+				let cmd = commands.build()?;
+				let sync_fd = submit_with_sync_fd(&cmd, &slot.fence)?;
 
-				buffer.take_if(|buffer| buffer.width != size.x || buffer.height != size.y);
-				buffer.get_or_insert_with(|| {
-					let ImageMemory::Normal(resource_memory) = framebuffer.memory() else { unreachable!() };
-					let ref resource_memory = resource_memory[0];
-					let device_memory = resource_memory.device_memory();
-					use rustix::fd::FromRawFd;
-					let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(device_memory.export_fd(ExternalMemoryHandleType::DmaBuf).unwrap()) }; // FIXME: reuse
-					let layout = framebuffer.subresource_layout(ImageAspect::MemoryPlane0, 0, 0);
-					let pitch = layout.row_pitch as u32;
-					let modifiers = 0u64;
-					let ref mut params: dmabuf::Params = server.new("params");
-					dmabuf.create_params(params);
-					params.add(fd, 0, (resource_memory.offset() + layout.offset) as u32, pitch, (modifiers >> 32) as u32, modifiers as u32);
-					let format = drm_fourcc::DrmFourcc::Xrgb8888;
-					let mut buffer = server.new("buffer");
-					params.create_immed(&mut buffer, size.x, size.y, format as u32, 0);
-					window.surface.attach(&buffer, 0, 0);
-					buffer
-				});
-				/*acquire_point += 1;
-				release_point += 1;
-				window.syncobj_surface.set_acquire_point(&wl_acquire, acquire_point);
-				window.syncobj_surface.set_release_point(&wl_release, release_point);*/
+				if let Err(err) = import_sync_file(&slot.dmabuf_fd, &sync_fd) {
+					if matches!(err, rustix::io::Errno::NOTTY | rustix::io::Errno::INVAL) {
+						wait_sync_fd(&sync_fd)?;
+					} else {
+						return Err(err.into());
+					}
+				}
+				slot.in_flight = Some((cmd, sync_fd));
+				window.surface.attach(&slot.buffer, 0, 0);
 				window.surface.damage_buffer(0, 0, size.x, size.y);
 				window.done = false;
 				let callback = window.callback.get_or_insert_with(|| server.new("callback"));
 				window.surface.frame(&callback);
-
-				next_fence.wait(None)?; // FIXME: use linux-drm-syncobj-v1 instead of waiting (but unsupported yet by niri: https://github.com/YaLTeR/niri/issues/843)
-				fence = next_fence.boxed();
-
+				slot.released = false;
 				window.surface.commit();
 			}
 		}
