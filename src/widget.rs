@@ -21,6 +21,7 @@ pub type Buttons = u32;
 
 pub enum Event {
 	Key(char),
+	KeyRelease(char),
 	Button { position: int2, button: u8, state: u8 },
 	Motion { position: int2, buttons: Buttons },
 	Scroll(i32),

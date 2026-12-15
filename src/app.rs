@@ -112,7 +112,15 @@ pub fn run_with_trigger_and_gpu<'t>(
 		&DeviceCreateInfo {
 			enabled_extensions,
 			queue_create_infos: &[QueueCreateInfo { queue_family_index, ..default() }],
-			enabled_features: &DeviceFeatures { dynamic_rendering: true, dynamic_rendering_unused_attachments: true, ..default() },
+			enabled_features: &DeviceFeatures {
+				dynamic_rendering: true,
+				dynamic_rendering_unused_attachments: true,
+				multi_draw_indirect: true,
+				draw_indirect_first_instance: true,
+				shader_int64: true,
+				shader_buffer_int64_atomics: true,
+				..default()
+			},
 			..default()
 		},
 	)?;
@@ -537,7 +545,7 @@ pub fn run_with_trigger_and_gpu<'t>(
 							'\0', '\0', '⎙', '⎄', ' ', '⇤', '↑', '⇞', '←', '→', '⇥', '↓', '⇟', '⎀', '⌦', '\u{F701}', '🔇', '🕩', '🕪', '⏻', '=', '±',
 							'⏯', '🔎', ',', '\0', '\0', '¥', '⌘',
 						];
-						let key = usb_hid_usage_table[key as usize];
+						let Some(&key) = usb_hid_usage_table.get(key as usize) else { continue; };
 						if state > 0 {
 							need_paint |= app.event(context, &mut commands, size, &mut EventContext { modifiers_state }, &Event::Key(key))?;
 							let rustix::time::Timespec { tv_sec, tv_nsec } = rustix::time::clock_gettime(rustix::time::ClockId::Realtime);
@@ -547,6 +555,7 @@ pub fn run_with_trigger_and_gpu<'t>(
 							}
 						} else {
 							repeat.retain(|&k| k != key);
+							need_paint |= app.event(context, &mut commands, size, &mut EventContext { modifiers_state }, &Event::KeyRelease(key))?;
 						}
 					} else if window.callback.as_ref().is_some_and(|callback| id == callback.id) && opcode == callback::done {
 						let [UInt(_timestamp_ms)] = server.args(types![UInt]) else { unreachable!() };
