@@ -119,6 +119,7 @@ pub fn run_with_trigger_and_gpu<'t>(
 				draw_indirect_first_instance: true,
 				shader_int64: true,
 				shader_buffer_int64_atomics: true,
+				fill_mode_non_solid: physical_device.supported_features().fill_mode_non_solid,
 				..default()
 			},
 			..default()
