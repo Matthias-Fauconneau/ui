@@ -98,12 +98,12 @@ impl<S: Shader> Pass<S> {
 				color_blend_state: Some(&ColorBlendState {
 					attachments: &[ColorBlendAttachmentState {
 						blend: blend.then_some(AttachmentBlend {
-							color_blend_op: BlendOp::Add,
-							src_color_blend_factor: BlendFactor::SrcAlpha,
-							dst_color_blend_factor: BlendFactor::OneMinusSrcAlpha,
-							alpha_blend_op: BlendOp::Add,
-							src_alpha_blend_factor: BlendFactor::SrcAlpha,
-							dst_alpha_blend_factor: BlendFactor::OneMinusSrcAlpha,
+						    color_blend_op: BlendOp::Add,
+						    src_color_blend_factor: BlendFactor::One,
+						    dst_color_blend_factor: BlendFactor::OneMinusSrcAlpha,
+						    alpha_blend_op: BlendOp::Add,
+						    src_alpha_blend_factor: BlendFactor::One,
+						    dst_alpha_blend_factor: BlendFactor::OneMinusSrcAlpha,
 						}),
 						..default()
 					}],
