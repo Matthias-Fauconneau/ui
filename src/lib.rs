@@ -4,7 +4,6 @@
 pub type Error = Box<dyn core::error::Error>;
 pub type Result<T = (), E = Error> = core::result::Result<T, E>;
 
-pub use fehler::throws;
 pub use image::{self, Image};
 pub use vector::{self, int2, size, xy};
 pub mod vulkan;

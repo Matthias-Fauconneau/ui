@@ -26,7 +26,7 @@ use image::{sRGB8_EOTF, sRGB8_OETF12};
 
 use crate::*;
 impl Widget for Plot {
-#[throws] fn paint(&mut self, mut target: &mut Target, _: size, _: int2) {
+fn paint(&mut self, mut target: &mut Target, _: size, _: int2) -> Result<()> {
 	for set in &*self.sets { assert_eq!(self.x_values.len(), set.len(), "{:?}", (&self.x_values, &self.sets)); }
 
 	let colors =
@@ -187,6 +187,7 @@ impl Widget for Plot {
 		}
 	}
 	self.last = self.x_values.len();
+	Ok(())
 }
-#[throws] fn event(&mut self, _: size, _: &mut Option<EventContext>, event: &Event) -> bool { if let Event::Stale = event { self.range = zero(); true } else { false } }
+fn event(&mut self, _: size, _: &mut Option<EventContext>, event: &Event) -> Result<bool> { Ok(if let Event::Stale = event { self.range = zero(); true } else { false }) }
 }

@@ -8,7 +8,6 @@ build-dependencies={wgsl = {path='wgsl', optional = true}}
 
 [dependencies]
 #array-concat='*' # unexpected `cfg` condition value: `const_panic`
-fehler='*'
 itertools='*' # fixme: optional
 num={ git='https://github.com/Matthias-Fauconneau/num'}
 vector={ git='https://github.com/Matthias-Fauconneau/vector'}

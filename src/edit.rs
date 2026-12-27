@@ -4,8 +4,7 @@ use crate::text::{
 };
 use crate::widget::{Arc, Event, EventContext, ImageView, ModifiersState, Widget, size};
 use {
-	super::Error,
-	fehler::throws,
+	super::{Error, Result},
 	num::{IsZero, Ratio, zero},
 	std::cmp::{max, min},
 	text::iter::Single,
@@ -376,15 +375,14 @@ impl Widget for Edit<'_, '_> {
 		let size = Widget::size(&mut self.view, size);
 		if !size.is_zero() { size } else { (self.view.font[0].height() as u32).into() }
 	}
-	#[throws]
-	fn paint(&mut self, context: &Context, commands: &mut Commands, target: Arc<ImageView>, size: size, offset: int2) {
+	fn paint(&mut self, context: &Context, commands: &mut Commands, target: Arc<ImageView>, size: size, offset: int2) -> Result<()> {
 		let Self { view, selection, .. } = self;
 		let scale = view.paint_fit(context, commands, target, size, offset);
 		//view.paint_span(target, scale, offset, *selection, image::bgr{b: true, g: true, r: true});
+		Ok(())
 	}
-	#[throws]
-	fn event(&mut self, _: &Context, _: &mut Commands, size: size, event_context: &mut EventContext, event: &Event) -> bool {
-		if self.event(size, zero(), event_context, event) != Change::None { true } else { false }
+	fn event(&mut self, _: &Context, _: &mut Commands, size: size, event_context: &mut EventContext, event: &Event) -> Result<bool> {
+		Ok(self.event(size, zero(), event_context, event) != Change::None)
 	}
 }
 
@@ -438,14 +436,13 @@ impl Widget for Scroll<'_, '_> {
 	fn size(&mut self, size: size) -> size {
 		self.edit.size(size)
 	}
-	#[throws]
-	fn paint(&mut self, context: &Context, commands: &mut Commands, target: Arc<ImageView>, size: size, offset: int2) {
+	fn paint(&mut self, context: &Context, commands: &mut Commands, target: Arc<ImageView>, size: size, offset: int2) -> Result<()> {
 		let scale = self.edit.view.paint_fit(context, commands, target, size, offset);
 		let Scroll { edit: Edit { view, selection, .. }, offset } = self;
 		//view.paint_span(target, scale, -offset.signed(), *selection, image::bgr{b: true, g: true, r: true});
+		Ok(())
 	}
-	#[throws]
-	fn event(&mut self, _: &Context, _: &mut Commands, size: size, event_context: &mut EventContext, event: &Event) -> bool {
-		if self.event(size, event_context, event) != Change::None { true } else { false }
+	fn event(&mut self, _: &Context, _: &mut Commands, size: size, event_context: &mut EventContext, event: &Event) -> Result<bool> {
+		Ok(self.event(size, event_context, event) != Change::None)
 	}
 }
