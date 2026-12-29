@@ -2,7 +2,9 @@
 #[path = "android.rs"]
 mod android;
 #[cfg(target_os = "android")]
-pub use android::{run_android, run_android_with_gpu, run_android_with_trigger, run_android_with_trigger_and_gpu};
+pub use android::{
+	hide_soft_input, run_android, run_android_with_gpu, run_android_with_trigger, run_android_with_trigger_and_gpu, show_soft_input,
+};
 
 #[cfg(not(target_os = "android"))]
 #[path = "wayland.rs"]

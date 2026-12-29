@@ -5,7 +5,7 @@ use {
 	},
 	android_activity::{
 		AndroidApp, InputStatus, MainEvent, PollEvent,
-		input::{InputEvent, MotionAction},
+		input::{InputEvent, KeyAction, Keycode, MotionAction},
 	},
 	std::{
 		sync::{
@@ -156,6 +156,77 @@ fn drain_trigger(trigger: impl std::os::fd::AsFd) -> bool {
 	}
 }
 
+static ANDROID_APP: std::sync::OnceLock<AndroidApp> = std::sync::OnceLock::new();
+
+pub fn show_soft_input(show_implicit: bool) {
+	if let Some(app) = ANDROID_APP.get() {
+		app.show_soft_input(show_implicit);
+	}
+}
+
+pub fn hide_soft_input(hide_implicit_only: bool) {
+	if let Some(app) = ANDROID_APP.get() {
+		app.hide_soft_input(hide_implicit_only);
+	}
+}
+
+fn keycode_to_char(code: Keycode, shift: bool) -> Option<char> {
+	Some(match code {
+		Keycode::A => if shift { 'A' } else { 'a' },
+		Keycode::B => if shift { 'B' } else { 'b' },
+		Keycode::C => if shift { 'C' } else { 'c' },
+		Keycode::D => if shift { 'D' } else { 'd' },
+		Keycode::E => if shift { 'E' } else { 'e' },
+		Keycode::F => if shift { 'F' } else { 'f' },
+		Keycode::G => if shift { 'G' } else { 'g' },
+		Keycode::H => if shift { 'H' } else { 'h' },
+		Keycode::I => if shift { 'I' } else { 'i' },
+		Keycode::J => if shift { 'J' } else { 'j' },
+		Keycode::K => if shift { 'K' } else { 'k' },
+		Keycode::L => if shift { 'L' } else { 'l' },
+		Keycode::M => if shift { 'M' } else { 'm' },
+		Keycode::N => if shift { 'N' } else { 'n' },
+		Keycode::O => if shift { 'O' } else { 'o' },
+		Keycode::P => if shift { 'P' } else { 'p' },
+		Keycode::Q => if shift { 'Q' } else { 'q' },
+		Keycode::R => if shift { 'R' } else { 'r' },
+		Keycode::S => if shift { 'S' } else { 's' },
+		Keycode::T => if shift { 'T' } else { 't' },
+		Keycode::U => if shift { 'U' } else { 'u' },
+		Keycode::V => if shift { 'V' } else { 'v' },
+		Keycode::W => if shift { 'W' } else { 'w' },
+		Keycode::X => if shift { 'X' } else { 'x' },
+		Keycode::Y => if shift { 'Y' } else { 'y' },
+		Keycode::Z => if shift { 'Z' } else { 'z' },
+		Keycode::Keycode0 => if shift { ')' } else { '0' },
+		Keycode::Keycode1 => if shift { '!' } else { '1' },
+		Keycode::Keycode2 => if shift { '@' } else { '2' },
+		Keycode::Keycode3 => if shift { '#' } else { '3' },
+		Keycode::Keycode4 => if shift { '$' } else { '4' },
+		Keycode::Keycode5 => if shift { '%' } else { '5' },
+		Keycode::Keycode6 => if shift { '^' } else { '6' },
+		Keycode::Keycode7 => if shift { '&' } else { '7' },
+		Keycode::Keycode8 => if shift { '*' } else { '8' },
+		Keycode::Keycode9 => if shift { '(' } else { '9' },
+		Keycode::Space => ' ',
+		Keycode::Enter | Keycode::NumpadEnter => '\n',
+		Keycode::Del => '⌫',
+		Keycode::Escape => '⎋',
+		Keycode::Comma => if shift { '<' } else { ',' },
+		Keycode::Period => if shift { '>' } else { '.' },
+		Keycode::Minus => if shift { '_' } else { '-' },
+		Keycode::Equals => if shift { '+' } else { '=' },
+		Keycode::LeftBracket => if shift { '{' } else { '[' },
+		Keycode::RightBracket => if shift { '}' } else { ']' },
+		Keycode::Backslash => if shift { '|' } else { '\\' },
+		Keycode::Semicolon => if shift { ':' } else { ';' },
+		Keycode::Apostrophe => if shift { '"' } else { '\'' },
+		Keycode::Slash => if shift { '?' } else { '/' },
+		Keycode::Grave => if shift { '~' } else { '`' },
+		_ => return None,
+	})
+}
+
 pub fn run_android<'t>(
 	android_app: AndroidApp, title: &str, app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget + 't>> + 't>,
 ) -> Result {
@@ -180,6 +251,7 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 	android_app: AndroidApp, trigger: impl std::os::fd::AsFd, _title: &str, gpu: GpuPreference,
 	app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget + 't>> + 't>,
 ) -> Result {
+	let _ = ANDROID_APP.set(android_app.clone());
 	let vulkan = unsafe { VulkanLibrary::new() }?;
 	let enabled_extensions = InstanceExtensions { khr_surface: true, khr_android_surface: true, ..default() };
 	let instance = Instance::new(&vulkan, &InstanceCreateInfo { enabled_extensions: &enabled_extensions, ..default() })?;
@@ -242,6 +314,9 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 			}
 			PollEvent::Main(MainEvent::WindowResized { .. }) => {
 				resized = true;
+			}
+			PollEvent::Main(MainEvent::Resume { .. }) => {
+				pending_events.push(Event::Stale);
 			}
 			PollEvent::Main(MainEvent::Destroy) => {
 				running = false;
@@ -314,6 +389,23 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 						_ => {}
 					}
 					InputStatus::Handled
+				} else if let InputEvent::KeyEvent(key) = event {
+					let shift = key.meta_state().shift_on();
+					if let Some(ch) = keycode_to_char(key.key_code(), shift) {
+						match key.action() {
+							KeyAction::Down => {
+								pending_events.push(Event::Key(ch));
+								InputStatus::Handled
+							}
+							KeyAction::Up => {
+								pending_events.push(Event::KeyRelease(ch));
+								InputStatus::Handled
+							}
+							_ => InputStatus::Unhandled,
+						}
+					} else {
+						InputStatus::Unhandled
+					}
 				} else {
 					InputStatus::Unhandled
 				}
