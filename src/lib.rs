@@ -14,7 +14,11 @@ pub use {
 pub mod widget;
 pub use widget::{Event, EventContext, ModifiersState, Widget};
 mod app;
-pub use app::{GpuPreference, new_trigger, run, run_with_gpu, run_with_trigger, run_with_trigger_and_gpu, trigger};
+pub use app::{GpuPreference, new_trigger, trigger};
+#[cfg(not(target_os = "android"))]
+pub use app::{run, run_with_gpu, run_with_trigger, run_with_trigger_and_gpu};
+#[cfg(target_os = "android")]
+pub use app::{run_android, run_android_with_gpu, run_android_with_trigger, run_android_with_trigger_and_gpu};
 
 #[cfg(feature = "text")]
 pub mod font;

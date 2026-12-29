@@ -1,12 +1,22 @@
+#[cfg(target_os = "android")]
+#[path = "android.rs"]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::{run_android, run_android_with_gpu, run_android_with_trigger, run_android_with_trigger_and_gpu};
+
+#[cfg(not(target_os = "android"))]
+#[path = "wayland.rs"]
+mod wayland;
+#[cfg(not(target_os = "android"))]
+use wayland::*;
+
+#[cfg(not(target_os = "android"))]
 use {
 	crate::{Event, EventContext, Result, Widget},
 	vector::{num::zero, xy},
 };
 
-#[path = "wayland.rs"]
-mod wayland;
-use wayland::*;
-
+#[cfg(not(target_os = "android"))]
 use {
 	std::sync::Arc,
 	vulkano::{
@@ -34,7 +44,10 @@ use {
 	},
 };
 
+#[cfg(not(target_os = "android"))]
 use crate::vulkan::{Commands, Context, default};
+#[cfg(target_os = "android")]
+use vulkano::device::physical::PhysicalDeviceType;
 
 pub fn new_trigger() -> rustix::io::Result<std::os::fd::OwnedFd> {
 	rustix::event::eventfd(0, rustix::event::EventfdFlags::empty())
@@ -59,19 +72,23 @@ impl GpuPreference {
 	}
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn run<'t>(title: &str, app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget + 't>> + 't>) -> Result {
 	run_with_gpu(title, GpuPreference::Integrated, app)
 }
+#[cfg(not(target_os = "android"))]
 pub fn run_with_gpu<'t>(
 	title: &str, gpu: GpuPreference, app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget + 't>> + 't>,
 ) -> Result {
 	run_with_trigger_and_gpu(new_trigger()?, title, gpu, app)
 }
+#[cfg(not(target_os = "android"))]
 pub fn run_with_trigger<'t>(
 	trigger: impl std::os::fd::AsFd, title: &str, app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget + 't>> + 't>,
 ) -> Result {
 	run_with_trigger_and_gpu(trigger, title, GpuPreference::Integrated, app)
 }
+#[cfg(not(target_os = "android"))]
 pub fn run_with_trigger_and_gpu<'t>(
 	ref trigger: impl std::os::fd::AsFd, title: &str, gpu: GpuPreference,
 	app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget + 't>> + 't>,

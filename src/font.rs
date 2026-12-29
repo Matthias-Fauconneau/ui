@@ -78,8 +78,11 @@ impl ttf_parser::OutlineBuilder for Outline<'_> {
 
 pub fn rasterize(face: &Face, scale: Ratio, id: GlyphId, bbox: Rect) -> Image<Box<[f32]>> {
 	let x_min = scale.ifloor(bbox.min.x) - 1; // Correct rasterization with f32 roundoff without bound checking
-	let y_max = scale.iceil(bbox.max.y as i32);
-	let size = scale * face.bbox(id).unwrap().size().unsigned() + xy { x: 2, y: 1 };
+	let y_max = scale.iceil(bbox.max.y);
+	let size = xy {
+		x: (scale.iceil(bbox.max.x) - x_min).max(1) as u32 + 2,
+		y: (y_max - scale.ifloor(bbox.min.y)).max(1) as u32 + 2,
+	};
 	let mut target = Image::new(size, Box::from_iter(std::iter::repeat(0.).take((size.y * size.x + 1) as usize)));
 	face.outline_glyph(
 		id,
@@ -111,7 +114,7 @@ impl ttf_parser::OutlineBuilder for PathEncoder<'_> {
 	fn close(&mut self) { self.path_encoder.close_path(); }
 }*/
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod memory_map {
 	pub struct MemoryMap {
 		ptr: *mut core::ffi::c_void,

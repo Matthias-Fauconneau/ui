@@ -1,0 +1,406 @@
+use {
+	crate::{
+		Event, EventContext, GpuPreference, Result, Widget, new_trigger,
+		vulkan::{Commands, Context, default},
+	},
+	android_activity::{
+		AndroidApp, InputStatus, MainEvent, PollEvent,
+		input::{InputEvent, MotionAction},
+	},
+	std::{
+		sync::{
+			Arc,
+			atomic::{AtomicBool, Ordering},
+		},
+		time::Duration,
+	},
+	vector::{num::zero, xy},
+	vulkano::{
+		Validated, VulkanError, VulkanLibrary,
+		command_buffer::{
+			AutoCommandBufferBuilder, CommandBufferUsage, PrimaryCommandBufferAbstract, allocator::StandardCommandBufferAllocator,
+		},
+		descriptor_set::allocator::StandardDescriptorSetAllocator,
+		device::{Device, DeviceCreateInfo, DeviceExtensions, DeviceFeatures, QueueCreateInfo, QueueFlags},
+		format::Format,
+		image::{Image, ImageUsage, view::ImageView},
+		instance::{Instance, InstanceCreateInfo, InstanceExtensions},
+		memory::allocator::StandardMemoryAllocator,
+		swapchain::{PresentMode, Surface, Swapchain, SwapchainCreateInfo, SwapchainPresentInfo, acquire_next_image},
+		sync::{self, future::GpuFuture},
+	},
+};
+
+struct SwapchainState {
+	_surface: Arc<Surface>,
+	swapchain: Arc<Swapchain>,
+	views: Vec<Arc<ImageView>>,
+	extent: [u32; 2],
+	dirty: bool,
+}
+
+fn pick_surface_format(formats: &[(Format, vulkano::swapchain::ColorSpace)]) -> Format {
+	for preferred in [Format::R8G8B8A8_SRGB, Format::B8G8R8A8_SRGB] {
+		if formats.iter().any(|(format, _)| *format == preferred) {
+			return preferred;
+		}
+	}
+	formats[0].0
+}
+
+fn create_swapchain_and_views(
+	context: &Context, surface: &Arc<Surface>, width: u32, height: u32, format: Format, previous: Option<&Arc<Swapchain>>,
+) -> Result<(Arc<Swapchain>, Vec<Arc<ImageView>>, [u32; 2])> {
+	let physical_device = context.device.physical_device();
+	let capabilities = physical_device.surface_capabilities(surface, &default())?;
+	let composite_alpha = capabilities.supported_composite_alpha.into_iter().next().ok_or("no supported composite alpha mode")?;
+	let extent = [width.max(1), height.max(1)];
+	let min_image_count = capabilities.min_image_count.max(2);
+	let image_count = match capabilities.max_image_count {
+		Some(max_image_count) if max_image_count > 0 => min_image_count.min(max_image_count),
+		_ => min_image_count,
+	};
+	let create_info = SwapchainCreateInfo {
+		min_image_count: image_count,
+		image_format: format,
+		image_extent: extent,
+		image_usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::TRANSFER_DST,
+		composite_alpha,
+		present_mode: PresentMode::Fifo,
+		..default()
+	};
+	let (swapchain, images): (Arc<Swapchain>, Vec<Arc<Image>>) = match previous {
+		Some(old) => old.recreate(&create_info)?,
+		None => Swapchain::new(&context.device, surface, &create_info)?,
+	};
+	let views = images.into_iter().map(|image| ImageView::new_default(&image).map_err(Into::into)).collect::<Result<Vec<_>>>()?;
+	Ok((swapchain, views, extent))
+}
+
+fn select_device_and_context(
+	instance: &Arc<Instance>, surface: &Arc<Surface>, gpu: GpuPreference,
+) -> Result<(Context, Format)> {
+	let device_extensions = DeviceExtensions { khr_swapchain: true, ..default() };
+	let mut candidates: Vec<_> = instance
+		.enumerate_physical_devices()?
+		.into_iter()
+		.filter_map(|physical_device| {
+			if !physical_device.supported_extensions().contains(&device_extensions) {
+				return None;
+			}
+			let queue_family_index = physical_device
+				.queue_family_properties()
+				.iter()
+				.enumerate()
+				.position(|(index, queue)| {
+					queue.queue_flags.intersects(QueueFlags::GRAPHICS)
+						&& physical_device.surface_support(index as u32, surface).unwrap_or(false)
+				})?;
+			let priority = gpu.priority(physical_device.properties().device_type).unwrap_or(2);
+			Some((priority, physical_device, queue_family_index as u32))
+		})
+		.collect();
+	candidates.sort_by_key(|(priority, _, _)| *priority);
+	let (_, physical_device, queue_family_index) = candidates.into_iter().next().ok_or("no suitable Vulkan physical device found")?;
+
+	let supported = physical_device.supported_features();
+	let enabled_features = DeviceFeatures {
+		dynamic_rendering: supported.dynamic_rendering,
+		dynamic_rendering_unused_attachments: supported.dynamic_rendering_unused_attachments,
+		multi_draw_indirect: supported.multi_draw_indirect,
+		draw_indirect_first_instance: supported.draw_indirect_first_instance,
+		shader_int64: supported.shader_int64,
+		shader_buffer_int64_atomics: supported.shader_buffer_int64_atomics,
+		fill_mode_non_solid: supported.fill_mode_non_solid,
+		..default()
+	};
+	let mut enabled_extensions = device_extensions;
+	if supported.dynamic_rendering_unused_attachments
+		&& physical_device.supported_extensions().ext_dynamic_rendering_unused_attachments
+	{
+		enabled_extensions.ext_dynamic_rendering_unused_attachments = true;
+	}
+
+	let format = pick_surface_format(&physical_device.surface_formats(surface, &default())?);
+	let (device, queues) = Device::new(
+		&physical_device,
+		&DeviceCreateInfo {
+			enabled_extensions: &enabled_extensions,
+			queue_create_infos: &[QueueCreateInfo { queue_family_index, ..default() }],
+			enabled_features: &enabled_features,
+			..default()
+		},
+	)?;
+	let [queue] = queues.try_into().unwrap();
+	let context = Context {
+		memory_allocator: Arc::new(StandardMemoryAllocator::new(&device, &default())),
+		command_buffer_allocator: Arc::new(StandardCommandBufferAllocator::new(&device, &default())),
+		descriptor_set_allocator: Arc::new(StandardDescriptorSetAllocator::new(&device, &default())),
+		device,
+		queue,
+		format,
+	};
+	Ok((context, format))
+}
+
+fn drain_trigger(trigger: impl std::os::fd::AsFd) -> bool {
+	use rustix::event::{PollFd, PollFlags};
+	let mut fds = [PollFd::new(&trigger, PollFlags::IN)];
+	let zero_timeout = rustix::time::Timespec { tv_sec: 0, tv_nsec: 0 };
+	if rustix::event::poll(&mut fds, Some(&zero_timeout)).is_ok() && fds[0].revents().contains(PollFlags::IN) {
+		let mut buffer = [0u8; 8];
+		let _ = rustix::io::read(&trigger, &mut buffer);
+		true
+	} else {
+		false
+	}
+}
+
+pub fn run_android<'t>(
+	android_app: AndroidApp, title: &str, app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget + 't>> + 't>,
+) -> Result {
+	run_android_with_gpu(android_app, title, GpuPreference::Integrated, app)
+}
+
+pub fn run_android_with_gpu<'t>(
+	android_app: AndroidApp, title: &str, gpu: GpuPreference,
+	app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget + 't>> + 't>,
+) -> Result {
+	run_android_with_trigger_and_gpu(android_app, new_trigger()?, title, gpu, app)
+}
+
+pub fn run_android_with_trigger<'t>(
+	android_app: AndroidApp, trigger: impl std::os::fd::AsFd, title: &str,
+	app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget + 't>> + 't>,
+) -> Result {
+	run_android_with_trigger_and_gpu(android_app, trigger, title, GpuPreference::Integrated, app)
+}
+
+pub fn run_android_with_trigger_and_gpu<'t>(
+	android_app: AndroidApp, trigger: impl std::os::fd::AsFd, _title: &str, gpu: GpuPreference,
+	app: Box<dyn std::ops::FnOnce(&Context, &mut Commands) -> Result<Box<dyn Widget + 't>> + 't>,
+) -> Result {
+	let vulkan = unsafe { VulkanLibrary::new() }?;
+	let enabled_extensions = InstanceExtensions { khr_surface: true, khr_android_surface: true, ..default() };
+	let instance = Instance::new(&vulkan, &InstanceCreateInfo { enabled_extensions: &enabled_extensions, ..default() })?;
+
+	let mut app_factory = Some(app);
+	let mut context: Option<Context> = None;
+	let mut surface_format = Format::R8G8B8A8_SRGB;
+	let mut widget: Option<Box<dyn Widget + 't>> = None;
+	let mut swapchain_state: Option<SwapchainState> = None;
+	let mut previous_frame_end: Option<Box<dyn GpuFuture>> = None;
+
+	let waker = android_app.create_waker();
+	let trigger_pending = Arc::new(AtomicBool::new(false));
+	let exit_bridge = Arc::new(AtomicBool::new(false));
+	let bridge_trigger_fd = rustix::io::dup(&trigger)?;
+	let bridge_pending = trigger_pending.clone();
+	let bridge_exit = exit_bridge.clone();
+	std::thread::spawn(move || {
+		use rustix::event::{PollFd, PollFlags};
+		loop {
+			if bridge_exit.load(Ordering::Acquire) {
+				break;
+			}
+			let mut fds = [PollFd::new(&bridge_trigger_fd, PollFlags::IN)];
+			if rustix::event::poll(&mut fds, None).is_ok() && fds[0].revents().contains(PollFlags::IN) {
+				let mut buffer = [0u8; 8];
+				let _ = rustix::io::read(&bridge_trigger_fd, &mut buffer);
+				if bridge_exit.load(Ordering::Acquire) {
+					break;
+				}
+				bridge_pending.store(true, Ordering::Release);
+				waker.wake();
+			}
+		}
+	});
+
+	let mut pointer_position = zero();
+	let mut pointer_buttons: u32 = 0;
+	let modifiers_state = Default::default();
+	let mut pending_events: Vec<Event> = Vec::new();
+	let mut running = true;
+	let mut keep_polling = false;
+
+	while running {
+		let timeout = if keep_polling || !pending_events.is_empty() {
+			Some(Duration::ZERO)
+		} else {
+			None
+		};
+		let mut init_window = false;
+		let mut terminate_window = false;
+		let mut resized = false;
+
+		android_app.poll_events(timeout, |event| match event {
+			PollEvent::Main(MainEvent::InitWindow { .. }) => {
+				init_window = true;
+			}
+			PollEvent::Main(MainEvent::TerminateWindow { .. }) => {
+				terminate_window = true;
+			}
+			PollEvent::Main(MainEvent::WindowResized { .. }) => {
+				resized = true;
+			}
+			PollEvent::Main(MainEvent::Destroy) => {
+				running = false;
+			}
+			_ => {}
+		});
+
+		if terminate_window {
+			previous_frame_end = None;
+			swapchain_state = None;
+		}
+		if resized {
+			if let Some(state) = swapchain_state.as_mut() {
+				state.dirty = true;
+			}
+		}
+
+		if init_window {
+			if let Some(native_window) = android_app.native_window() {
+				let window = Arc::new(native_window);
+				let width = window.width().max(1) as u32;
+				let height = window.height().max(1) as u32;
+				// SAFETY: `window` is passed as `object` so the ANativeWindow outlives the Surface.
+				let surface = unsafe { Surface::from_android(&instance, window.ptr().as_ptr().cast(), Some(window.clone()))? };
+				if context.is_none() {
+					let (ctx, format) = select_device_and_context(&instance, &surface, gpu)?;
+					surface_format = format;
+					if let Some(factory) = app_factory.take() {
+						let mut commands = AutoCommandBufferBuilder::primary(
+							ctx.command_buffer_allocator.clone(),
+							ctx.queue.queue_family_index(),
+							CommandBufferUsage::OneTimeSubmit,
+						)?;
+						widget = Some(factory(&ctx, &mut commands)?);
+						commands.build()?.execute(ctx.queue.clone())?.then_signal_fence_and_flush()?.wait(None)?;
+					}
+					context = Some(ctx);
+				}
+				let ctx = context.as_ref().unwrap();
+				let (swapchain, views, extent) = create_swapchain_and_views(ctx, &surface, width, height, surface_format, None)?;
+				swapchain_state = Some(SwapchainState { _surface: surface, swapchain, views, extent, dirty: false });
+				previous_frame_end = Some(sync::now(ctx.device.clone()).boxed());
+				pending_events.push(Event::Stale);
+			}
+		}
+
+		if let Ok(mut input_iter) = android_app.input_events_iter() {
+			while input_iter.next(|event| {
+				if let InputEvent::MotionEvent(motion) = event {
+					let action = motion.action();
+					let pointer_index = if matches!(action, MotionAction::PointerDown | MotionAction::PointerUp) {
+						motion.pointer_index()
+					} else {
+						0
+					};
+					let pointer = motion.pointer_at_index(pointer_index);
+					pointer_position = xy { x: pointer.x().round() as i32, y: pointer.y().round() as i32 };
+					match action {
+						MotionAction::Down => {
+							pointer_buttons = 1;
+							pending_events.push(Event::Button { position: pointer_position, button: 0, state: 1 });
+						}
+						MotionAction::Up | MotionAction::Cancel => {
+							pointer_buttons = 0;
+							pending_events.push(Event::Button { position: pointer_position, button: 0, state: 0 });
+						}
+						MotionAction::Move => {
+							pending_events.push(Event::Motion { position: pointer_position, buttons: pointer_buttons });
+						}
+						_ => {}
+					}
+					InputStatus::Handled
+				} else {
+					InputStatus::Unhandled
+				}
+			}) {}
+		}
+
+		if trigger_pending.swap(false, Ordering::AcqRel) || drain_trigger(&trigger) {
+			pending_events.push(Event::Trigger);
+		}
+
+		let (Some(ctx), Some(widget), Some(state)) = (context.as_ref(), widget.as_mut(), swapchain_state.as_mut()) else {
+			continue;
+		};
+
+		if state.dirty {
+			if let Some(native_window) = android_app.native_window() {
+				let width = native_window.width().max(1) as u32;
+				let height = native_window.height().max(1) as u32;
+				let (swapchain, views, extent) =
+					create_swapchain_and_views(ctx, &state._surface, width, height, surface_format, Some(&state.swapchain))?;
+				state.swapchain = swapchain;
+				state.views = views;
+				state.extent = extent;
+				state.dirty = false;
+				pending_events.push(Event::Stale);
+			}
+		}
+
+		let size = xy { x: state.extent[0], y: state.extent[1] };
+		let mut commands = AutoCommandBufferBuilder::primary(
+			ctx.command_buffer_allocator.clone(),
+			ctx.queue.queue_family_index(),
+			CommandBufferUsage::OneTimeSubmit,
+		)?;
+		let idle_wants_frame = widget.event(ctx, &mut commands, size, &mut EventContext { modifiers_state }, &Event::Idle)?;
+		let mut need_paint = idle_wants_frame;
+		for event in pending_events.drain(..) {
+			need_paint |= widget.event(ctx, &mut commands, size, &mut EventContext { modifiers_state }, &event)?;
+		}
+
+		keep_polling = idle_wants_frame;
+		if !need_paint {
+			continue;
+		}
+
+		if let Some(future) = previous_frame_end.as_mut() {
+			future.cleanup_finished();
+		}
+
+		let (image_index, suboptimal, acquire_future) = match acquire_next_image(state.swapchain.clone(), None) {
+			Ok(result) => result,
+			Err(Validated::Error(VulkanError::OutOfDate)) => {
+				state.dirty = true;
+				continue;
+			}
+			Err(error) => return Err(error.into()),
+		};
+		if suboptimal {
+			state.dirty = true;
+		}
+
+		let target = state.views[image_index as usize].clone();
+		crate::time!(widget.paint(ctx, &mut commands, target, size, zero()))?;
+		let command_buffer = commands.build()?;
+
+		let future = previous_frame_end
+			.take()
+			.unwrap_or_else(|| sync::now(ctx.device.clone()).boxed())
+			.join(acquire_future)
+			.then_execute(ctx.queue.clone(), command_buffer)?
+			.then_swapchain_present(ctx.queue.clone(), SwapchainPresentInfo::new(state.swapchain.clone(), image_index))
+			.then_signal_fence_and_flush();
+
+		match future {
+			Ok(future) => {
+				previous_frame_end = Some(future.boxed());
+			}
+			Err(Validated::Error(VulkanError::OutOfDate)) => {
+				state.dirty = true;
+				previous_frame_end = Some(sync::now(ctx.device.clone()).boxed());
+			}
+			Err(error) => return Err(error.into()),
+		}
+	}
+
+	exit_bridge.store(true, Ordering::Release);
+	let _ = crate::trigger(&trigger);
+
+	Ok(())
+}

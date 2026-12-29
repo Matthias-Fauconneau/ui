@@ -9,7 +9,7 @@ build-dependencies={wgsl = {path='wgsl', optional = true}}
 [dependencies]
 #array-concat='*' # unexpected `cfg` condition value: `const_panic`
 itertools='*' # fixme: optional
-num={ git='https://github.com/Matthias-Fauconneau/num'}
+num={ git='https://github.com/Matthias-Fauconneau/num', features=['int_roundings'] }
 vector={ git='https://github.com/Matthias-Fauconneau/vector'}
 image={ git='https://github.com/Matthias-Fauconneau/image' }
 line={ git='https://github.com/Matthias-Fauconneau/line', features=['unstable'], optional=true }
@@ -17,7 +17,6 @@ rustix={ version='1', features=['fs','mm','net','event','time'] }
 bytemuck={ version='*', features=['extern_crate_alloc'] }
 
 vulkano={ git='https://github.com/vulkano-rs/vulkano', default-features=false, features=['macros'] }
-drm-fourcc='*'
 #drm={git='https://github.com/Smithay/drm-rs', branch='fix/syncobj'}
 
 text-size={ version='*', optional=true }
@@ -35,3 +34,9 @@ text=['dep:text-size','dep:unicode-segmentation','dep:rustybuzz','dep:derive_mor
 edit=['text','dep:dirs']
 line=['dep:line']
 graphic=['line']
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+drm-fourcc='*'
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity={ version='0.6', features=['native-activity'] }

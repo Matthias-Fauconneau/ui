@@ -24,6 +24,7 @@ type TextIndex = usize; //GraphemeIndex
 pub(crate) struct LineRange<'t> {
 	line: &'t str,
 	pub(crate) range: Range<TextIndex>,
+	pub(crate) byte_start: usize,
 }
 impl<'t> core::ops::Deref for LineRange<'t> {
 	type Target = &'t str;
@@ -33,17 +34,13 @@ impl<'t> core::ops::Deref for LineRange<'t> {
 }
 
 pub(crate) fn line_ranges<'t>(text: &'t str) -> impl Iterator<Item = LineRange<'t>> {
-	let mut iter = text
-		.grapheme_indices(true)
-		.map(|(_, c)| c) /*bytes()*/
-		.enumerate()
-		.map(|(i, c)| (i, (i, c)))
-		.peekable();
+	let mut iter = text.grapheme_indices(true).enumerate().peekable();
 	std::iter::from_fn(move || {
 		let &(start, (byte_start, _)) = iter.peek()?;
-		let (end, byte_end) =
-			iter.find(|&(_, (_, c))| c == "\n" /*'\n' as u8*/).map_or((text.len(), text.len() /*fixme*/), |(end, (byte_end, _))| (end, byte_end));
-		Some(LineRange { line: &text[byte_start..byte_end], range: start..end })
+		let (end, byte_end) = iter
+			.find(|&(_, (_, c))| c == "\n")
+			.map_or((text.chars().count(), text.len()), |(end, (byte_end, _))| (end, byte_end));
+		Some(LineRange { line: &text[byte_start..byte_end], range: start..end, byte_start })
 	})
 }
 
@@ -83,13 +80,16 @@ use self::unicode_segmentation::GraphemeIndex;
 #[derive(Clone, Copy)]
 pub struct Glyph<'t> {
 	index: GraphemeIndex,
+	byte_index: usize,
 	pub x: u32,
 	face: &'t Face<'t>,
 	pub id: GlyphId,
 }
 pub fn layout<'t>(font: &'t Font<'t>, str: &'t str) -> impl 't + IntoIterator<Item = Glyph<'t>> {
-	pub fn layout<'t>(font: &'t Font<'t>, iter: impl Iterator<Item = (GraphemeIndex, &'t str)> + 't) -> impl 't + Iterator<Item = Glyph<'t>> {
-		iter.scan((None, 0), move |(last_id, x), (index, g)| {
+	pub fn layout<'t>(
+		font: &'t Font<'t>, iter: impl Iterator<Item = (GraphemeIndex, (usize, &'t str))> + 't,
+	) -> impl 't + Iterator<Item = Glyph<'t>> {
+		iter.scan((None, 0), move |(last_id, x), (index, (byte_index, g))| {
 			let c = iter::Single::single(g.chars()).unwrap();
 			//let [c] = arrayvec::ArrayVec::from_iter(g.chars()).into_inner().unwrap();
 			let (face, id) = font
@@ -98,12 +98,12 @@ pub fn layout<'t>(font: &'t Font<'t>, str: &'t str) -> impl 't + IntoIterator<It
 				.unwrap_or_else(|| panic!("Missing glyph for '{c}' {:x?}", c as u32));
 			//if let Some(last_id) = *last_id { *x += face.tables().kern.unwrap().subtables.into_iter().next().map_or(0, |x| x.glyphs_kerning(last_id, id).unwrap_or(0) as i32); }
 			*last_id = Some(id);
-			let next = Glyph { index, x: *x, id, face };
+			let next = Glyph { index, byte_index, x: *x, id, face };
 			*x += face.glyph_hor_advance(id)? as u32;
 			Some(next)
 		})
 	}
-	layout(font, str.graphemes(true).enumerate())
+	layout(font, str.grapheme_indices(true).enumerate())
 }
 
 pub(crate) fn bbox<'t>(iter: impl Iterator<Item = Glyph<'t>>) -> impl Iterator<Item = (Rect, Glyph<'t>)> {
@@ -160,7 +160,7 @@ impl From<Color> for Attribute<Style> {
 #[allow(non_upper_case_globals)]
 pub static default_font_files: std::sync::LazyLock<[font::File<'static>; 2]> = std::sync::LazyLock::new(|| {
 	["-Regular", "Symbols-Regular"].map(|_v| {
-		#[cfg(not(target_os = "linux"))]
+		#[cfg(not(any(target_os = "linux", target_os = "android")))]
 		return font::open(
 			font_kit::source::SystemSource::new()
 				.select_best_match(&[font_kit::family_name::FamilyName::SansSerif], &Default::default())
@@ -171,6 +171,8 @@ pub static default_font_files: std::sync::LazyLock<[font::File<'static>; 2]> = s
 				.unwrap(),
 		)
 		.unwrap();
+		#[cfg(target_os = "android")]
+		return font::open(std::path::Path::new("/system/fonts/DroidSansMono.ttf")).unwrap();
 		#[cfg(target_os = "linux")]
 		font::open(&glob::glob(&format!("/usr/share/fonts/**/noto/NotoSans{_v}.ttf")).unwrap().next().unwrap().unwrap()).unwrap()
 	})
@@ -328,14 +330,15 @@ impl<D: AsRef<str>> View<'_, D> {
 		Rect { min: self.position(min).signed(), max: (self.position(max) + xy { x: 0, y: self.font[0].height() as u32 }).signed() }
 	}
 	pub fn cursor(&mut self, size: size, position: uint2) -> LineColumn {
-		let position = position / self.scale(size);
+		let scale = self.scale(size);
+		let position = position.map(|v| v / scale);
 		let View { font, .. } = &self;
 		let line = ((position.y / font[0].height() as u32) as usize).min(line_ranges(self.text()).count() - 1);
 		LineColumn {
 			line,
 			column: layout(font, &line_ranges(self.text()).nth(line).unwrap())
 				.into_iter()
-				.map(|Glyph { index, x, id, face }| (index, x + face.glyph_hor_advance(id).unwrap() as u32 / 2))
+				.map(|Glyph { index, x, id, face, .. }| (index, x + face.glyph_hor_advance(id).unwrap() as u32 / 2))
 				.take_while(|&(_, x)| x <= position.x)
 				.last()
 				.map(|(index, _)| index + 1)
@@ -368,19 +371,24 @@ shader! {view}
 impl<D: AsRef<str> + AsRef<[Attribute<Style>]>> View<'_, D> {
 	pub fn paint(&mut self, mut target: Image<&mut [rgba8]>, size: size, scale: Ratio, offset: int2) {
 		let Self { font, data, .. } = &*self;
-		//let (mut style, mut styles) = (None, AsRef::<[Attribute<Style>]>::as_ref(&data).iter().peekable());
+		let oetf = &*image::sRGB8_OETF12;
+		let (mut style, mut styles) = (None, AsRef::<[Attribute<Style>]>::as_ref(&data).iter().peekable());
 		for (line_index, line) in line_ranges(&data.as_ref()).enumerate().take_while({
 			let clip = (size.y / scale) as i32 - offset.y;
 			move |&(line_index, _)| (((line_index as u32) * (font[0].height() as u32)) as i32) < clip
 		}) {
-			for (bbox, Glyph { x, id, face, .. }) in bbox(layout(font, &line).into_iter()) {
-				//let byte_index = line.range.start+byte_index;
-				/*style = style.filter(|style:&&Attribute<Style>| style.contains(&byte_index));
+			for (bbox, Glyph { byte_index, x, id, face, .. }) in bbox(layout(font, &line).into_iter()) {
+				let byte_index = line.byte_start + byte_index;
+				style = style.filter(|style: &&Attribute<Style>| style.contains(&byte_index));
 				while let Some(next) = styles.peek() {
-					if next.end <= byte_index { styles.next(); } // skips whitespace style
-					else if next.contains(&byte_index) { style = styles.next(); }
-					else { break; }
-				}*/
+					if next.end <= byte_index {
+						styles.next();
+					} else if next.contains(&byte_index) {
+						style = styles.next();
+					} else {
+						break;
+					}
+				}
 
 				let mut cache = CACHE.lock().unwrap();
 				//let (coverage_pq10, _one_minus_coverage_pq10, coverage) = cache.entry((scale, id)).or_insert_with(|| {
@@ -399,7 +407,10 @@ impl<D: AsRef<str> + AsRef<[Attribute<Style>]>> View<'_, D> {
 					y: (line_index as i32) * (font[0].height() as i32) + font[0].ascender() as i32,
 				};
 
-				let offset = vector::ifloor(scale, offset + position) - xy { x: 0, y: scale.iceil(bbox.max.y) };
+				let offset = xy {
+					x: (offset.x + position.x) * scale.num as i32 / scale.div as i32,
+					y: (offset.y + position.y) * scale.num as i32 / scale.div as i32,
+				} - xy { x: 0, y: scale.iceil(bbox.max.y) };
 				let target_size = target.size.signed() - offset;
 				let target_offset = vector::component_wise_max(zero(), offset).unsigned();
 				let source_offset = vector::component_wise_max(zero(), -offset);
@@ -407,7 +418,7 @@ impl<D: AsRef<str> + AsRef<[Attribute<Style>]>> View<'_, D> {
 				let size = vector::component_wise_min(source_size, target_size);
 				if size.x > 0 && size.y > 0 {
 					let size = size.unsigned();
-					let color = /*style.map(|x|x.attribute.color)*/None.unwrap_or(self.color);
+					let color = style.map(|x| x.attribute.color).unwrap_or(self.color);
 					if true {
 						// Interpolate in compressed instead of linear domain (approximation but avoid EOTF+OETF transfer function evaluation)
 						if color == crate::white {
@@ -417,34 +428,32 @@ impl<D: AsRef<str> + AsRef<[Attribute<Style>]>> View<'_, D> {
 								|target, &t| match t {
 									0 => target,
 									//0xFF => white,
-									_ => image::rgba8::from(target)
-										.map(|target| {
-											// using sRGB gamma compressed value as linear interpolation coefficient.
-											// Corrects interpolation for black background case (same as linear coefficient with linear domain points)
-											((255 - t) as u16 * (target as u16) / 255) as u8 + t
-										})
-										.into(),
+									_ => {
+										let inv = (255 - t) as u16;
+										let dst_a = target.a as u16;
+										let out_a = (t as u16 + (inv * dst_a) / 255).min(255) as u8;
+										let mut out: rgba8 = image::rgba8::from(target)
+											.map(|c| (inv * (c as u16) / 255) as u8 + t)
+											.into();
+										out.a = out_a;
+										out
+									}
 								},
 							);
-							/*target.slice_mut(target_offset, size).zip_map(&coverage.slice(source_offset.unsigned(), size),
-								|&target, &t| {
-									let t = (t*255.) as u8;
-									let tt = (255-t) as u16;
-									image::bgr8::from(target).map(|target| (tt*(target as u16)/255) as u8 + t).into()
-							});*/
 						} else {
-							let color = image::rgb8::from(color); // sRGB8_OETF: linear -> sRGB
-							//let time = std::time::Instant::now();
-							/*target.slice_mut(target_offset, size).zip_map(&coverage.slice(source_offset.unsigned(), size),
-							|&target, &t| image::bgr8::from(target).zip(color).map(|(target, color)| num::lerp(t, target as f32, color as f32) as u8).into());*/
+							let color = image::oetf8_12_rgb(oetf, color); // sRGB8_OETF: linear -> sRGB (hoisted LazyLock)
 							target.slice_mut(target_offset, size).zip_map(&coverage.slice(source_offset.unsigned(), size), |target, &t| {
-								let t = (t * 256.) as u16;
-								let tt = 256 - t;
-								image::rgb8::from(target)
+								let cov = (t * 256.) as u16;
+								let inv = 256 - cov;
+								let dst_a = target.a as u16;
+								let out_a = ((cov * 255 + inv * dst_a) / 256).min(255) as u8;
+								let mut out: rgba8 = image::rgb8::from(target)
 									.zip(color)
-									.map(|(target, color)| ((tt * (target as u16) + t * (color as u16)) / 256) as u8)
+									.map(|(target, color)| ((inv * (target as u16) + cov * (color as u16)) / 256) as u8)
 									.collect::<rgb<_>>()
-									.into()
+									.into();
+								out.a = out_a;
+								out
 							});
 							//eprintln!("{:?}", time.elapsed());
 						}
@@ -461,9 +470,11 @@ impl<D: AsRef<str> + AsRef<[Attribute<Style>]>> View<'_, D> {
 		let scale = self.scale(size);
 		let mut target_image = Image::fill(size, rgba8 { r: 0, g: 0, b: 0, a: 0xFF });
 		self.paint(target_image.as_mut(), size, scale, offset);
-		use vulkan::{PrimitiveTopology, WriteDescriptorSet, image, linear};
+		use vulkan::{DescriptorImageInfo, PrimitiveTopology, WriteDescriptorSet, image, linear};
 		let mut pass = view::Pass::new(context, false, PrimitiveTopology::TriangleList, false).unwrap();
 		let image = image(context, commands, target_image.as_ref()).unwrap();
+		let view = ImageView::new_default(&image).unwrap();
+		let sampler = linear(context);
 		pass.begin_rendering(
 			context,
 			commands,
@@ -471,7 +482,10 @@ impl<D: AsRef<str> + AsRef<[Attribute<Style>]>> View<'_, D> {
 			None,
 			true,
 			&view::Uniforms::empty(),
-			&[WriteDescriptorSet::image_view(0, ImageView::new_default(&image).unwrap()), WriteDescriptorSet::sampler(1, linear(context))],
+			&[
+				WriteDescriptorSet::image(0, &DescriptorImageInfo { image_view: Some(&view), ..Default::default() }),
+				WriteDescriptorSet::image(1, &DescriptorImageInfo { sampler: Some(&sampler), ..Default::default() }),
+			],
 		)
 		.unwrap();
 		unsafe { commands.draw(3, 1, 0, 0) }.unwrap();
@@ -479,6 +493,73 @@ impl<D: AsRef<str> + AsRef<[Attribute<Style>]>> View<'_, D> {
 		scale
 	}
 }
+/// Cached GPU pipeline, sampler, and uploaded overlay image for fast repeated compositing.
+pub struct OverlayPass {
+	pass: view::Pass,
+	sampler: Arc<vulkano::image::sampler::Sampler>,
+	image_view: Option<Arc<ImageView>>,
+}
+
+impl OverlayPass {
+	pub fn new(context: &Context) -> Result<Self> {
+		use vulkan::{PrimitiveTopology, linear};
+		Ok(Self {
+			pass: view::Pass::new(context, false, PrimitiveTopology::TriangleList, true)?,
+			sampler: linear(context),
+			image_view: None,
+		})
+	}
+
+	pub fn upload(&mut self, context: &Context, commands: &mut Commands, source: Image<&[rgba8]>) -> Result {
+		let gpu_image = vulkan::image(context, commands, source)?;
+		self.image_view = Some(ImageView::new_default(&gpu_image)?);
+		Ok(())
+	}
+
+	pub fn draw(&mut self, context: &Context, commands: &mut Commands, target: Arc<ImageView>, offset_x: f32) -> Result {
+		use vulkan::{DescriptorImageInfo, WriteDescriptorSet};
+		let Some(view) = self.image_view.as_ref() else {
+			return Ok(());
+		};
+		let [width, height, _] = target.image().extent().map(|v| v as f32);
+		self.pass.begin_rendering(
+			context,
+			commands,
+			target,
+			None,
+			false,
+			&view::Uniforms::empty(),
+			&[
+				WriteDescriptorSet::image(0, &DescriptorImageInfo { image_view: Some(view), ..Default::default() }),
+				WriteDescriptorSet::image(1, &DescriptorImageInfo { sampler: Some(&self.sampler), ..Default::default() }),
+			],
+		)?;
+		if offset_x != 0.0 {
+			commands.set_viewport(
+				0,
+				[vulkano::pipeline::graphics::viewport::Viewport {
+					offset: [offset_x, 0.0],
+					extent: [width, height],
+					..Default::default()
+				}]
+				.into_iter()
+				.collect(),
+			)?;
+		}
+		unsafe { commands.draw(3, 1, 0, 0) }?;
+		commands.end_rendering()?;
+		Ok(())
+	}
+}
+
+pub fn draw_overlay(
+	context: &Context, commands: &mut Commands, target: Arc<ImageView>, source: Image<&[rgba8]>,
+) -> Result {
+	let mut pass = OverlayPass::new(context)?;
+	pass.upload(context, commands, source)?;
+	pass.draw(context, commands, target, 0.0)
+}
+
 use crate::widget::{Arc, Commands, Context, ImageView, Widget};
 impl<'f, D: AsRef<str> + AsRef<[Attribute<Style>]>> Widget for View<'f, D> {
 	fn size(&mut self, size: size) -> size {
