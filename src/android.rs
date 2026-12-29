@@ -348,13 +348,12 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 			ctx.queue.queue_family_index(),
 			CommandBufferUsage::OneTimeSubmit,
 		)?;
-		let idle_wants_frame = widget.event(ctx, &mut commands, size, &mut EventContext { modifiers_state }, &Event::Idle)?;
-		let mut need_paint = idle_wants_frame;
+		let mut need_paint = widget.event(ctx, &mut commands, size, &mut EventContext { modifiers_state }, &Event::Idle)?;
 		for event in pending_events.drain(..) {
 			need_paint |= widget.event(ctx, &mut commands, size, &mut EventContext { modifiers_state }, &event)?;
 		}
 
-		keep_polling = idle_wants_frame;
+		keep_polling = need_paint;
 		if !need_paint {
 			continue;
 		}
