@@ -70,8 +70,6 @@ pub struct Pass<S> {
 }
 
 impl<S: Shader> Pass<S> {
-	pub type Uniforms = S::Uniforms;
-
 	pub fn new(
 		Context { device, format, memory_allocator, .. }: &Context, depth: bool, topology: PrimitiveTopology, blend: bool,
 	) -> Result<Self, Box<dyn std::error::Error>> {
@@ -208,7 +206,7 @@ macro_rules! shader {
 						#[link_name=concat!(concat!("_binary_", stringify!($name)), "_spv_end")] static end: [u8; 1];
 					}
 					unsafe{ShaderModule::new(device,
-						&ShaderModuleCreateInfo::new(&bytemuck::allocation::pod_collect_to_vec(std::slice::from_ptr_range(&start..&end))))}
+						&ShaderModuleCreateInfo::new(&bytemuck::allocation::pod_collect_to_vec(std::slice::from_raw_parts(start.as_ptr(), end.as_ptr().offset_from(start.as_ptr()) as usize))))}
 				}
 			}
 			pub type Pass = $crate::vulkan::Pass<Shader>;

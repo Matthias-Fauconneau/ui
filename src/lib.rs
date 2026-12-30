@@ -1,6 +1,3 @@
-#![allow(incomplete_features)]
-#![feature(inherent_associated_types)] // shader uniforms
-#![cfg_attr(feature = "text", feature(slice_from_ptr_range))] // shader
 pub type Error = Box<dyn core::error::Error>;
 pub type Result<T = (), E = Error> = core::result::Result<T, E>;
 
