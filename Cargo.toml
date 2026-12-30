@@ -15,6 +15,7 @@ image={ git='https://github.com/Matthias-Fauconneau/image' }
 line={ git='https://github.com/Matthias-Fauconneau/line', features=['unstable'], optional=true }
 rustix={ version='1', features=['fs','mm','net','event','time'] }
 bytemuck={ version='*', features=['extern_crate_alloc'] }
+font_kit={ version='0.8', features=['source-system'] }
 
 vulkano={ git='https://github.com/vulkano-rs/vulkano', default-features=false, features=['macros'] }
 #drm={git='https://github.com/Smithay/drm-rs', branch='fix/syncobj'}
