@@ -538,12 +538,13 @@ impl OverlayPass {
 		})
 	}
 
-	pub fn upload(&mut self, context: &Context, commands: &mut Commands, source: Image<&[rgba8]>) -> Result {
+	pub fn upload(&mut self, context: &Context, _commands: &mut Commands, source: Image<&[rgba8]>) -> Result {
 		use vulkano::buffer::{Buffer, BufferCreateInfo, BufferUsage};
-		use vulkano::command_buffer::CopyBufferToImageInfo;
+		use vulkano::command_buffer::{AutoCommandBufferBuilder, CommandBufferUsage, CopyBufferToImageInfo};
 		use vulkano::format::Format;
 		use vulkano::image::{Image, ImageCreateInfo, ImageType, ImageUsage};
 		use vulkano::memory::allocator::{AllocationCreateInfo, MemoryTypeFilter};
+		use vulkano::sync::GpuFuture;
 
 		let size = [source.size.x, source.size.y];
 		let len = source.data.len();
@@ -582,7 +583,17 @@ impl OverlayPass {
 		}
 		if let (Some(staging), Some(gpu_image)) = (self.staging.as_ref(), self.image.as_ref()) {
 			staging.write()?.copy_from_slice(source.data);
-			commands.copy_buffer_to_image(CopyBufferToImageInfo::new(staging.clone(), gpu_image.clone()))?;
+			let mut upload_commands = AutoCommandBufferBuilder::primary(
+				context.command_buffer_allocator.clone(),
+				context.queue.queue_family_index(),
+				CommandBufferUsage::OneTimeSubmit,
+			)?;
+			upload_commands.copy_buffer_to_image(CopyBufferToImageInfo::new(staging.clone(), gpu_image.clone()))?;
+			let upload_cb = upload_commands.build()?;
+			vulkano::sync::now(context.device.clone())
+				.then_execute(context.queue.clone(), upload_cb)?
+				.then_signal_fence_and_flush()?
+				.wait(None)?;
 		}
 		Ok(())
 	}
