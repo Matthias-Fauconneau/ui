@@ -9,7 +9,7 @@ build-dependencies={wgsl = {path='wgsl', optional = true}}
 [dependencies]
 #array-concat='*' # unexpected `cfg` condition value: `const_panic`
 itertools='*' # fixme: optional
-num={ git='https://github.com/Matthias-Fauconneau/num', branch='stable-ratio' }
+num={ git='https://github.com/Matthias-Fauconneau/num' }
 vector={ git='https://github.com/Matthias-Fauconneau/vector'}
 image={ git='https://github.com/Matthias-Fauconneau/image' }
 line={ git='https://github.com/Matthias-Fauconneau/line', features=['unstable'], optional=true }
