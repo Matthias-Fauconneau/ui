@@ -9,7 +9,7 @@ build-dependencies={wgsl = {path='wgsl', optional = true}}
 [dependencies]
 #array-concat='*' # unexpected `cfg` condition value: `const_panic`
 itertools='*' # fixme: optional
-num={ git='https://github.com/Matthias-Fauconneau/num', features=['int_roundings'] }
+num={ git='https://github.com/Matthias-Fauconneau/num' }
 vector={ git='https://github.com/Matthias-Fauconneau/vector'}
 image={ git='https://github.com/Matthias-Fauconneau/image' }
 line={ git='https://github.com/Matthias-Fauconneau/line', features=['unstable'], optional=true }
@@ -27,7 +27,7 @@ owning_ref={ version='*', optional=true }
 kurbo={ version='*', optional=true }
 glob={ version='*', optional=true }
 dirs={ version='*', optional=true }
-vulkano-spirv={git='https://github.com/Matthias-Fauconneau/vulkano-spirv', optional=true}
+vulkano-spirv={git='https://github.com/Matthias-Fauconneau/vulkano-spirv', branch='stable-fix', optional=true}
 
 [features]
 text=['dep:text-size','dep:unicode-segmentation','dep:rustybuzz','dep:derive_more','dep:owning_ref','dep:kurbo','dep:glob','dep:vulkano-spirv','dep:wgsl']
