@@ -173,17 +173,26 @@ pub static default_font_files: std::sync::LazyLock<[font::File<'static>; 2]> = s
 		.unwrap();
 		#[cfg(target_os = "android")]
 		{
-			// Use system sans-serif font which has emoji fallback on Android
-			return font::open(
-				font_kit::source::SystemSource::new()
-					.select_best_match(&[font_kit::family_name::FamilyName::SansSerif], &Default::default())
-					.unwrap()
-					.load()
-					.unwrap()
-					.copy_font_data()
-					.unwrap(),
-			)
-			.unwrap();
+			let candidates = if _v == "Symbols-Regular" {
+				[
+					"/system/fonts/NotoSansSymbols2-Regular.ttf",
+					"/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
+					"/system/fonts/Roboto-Regular.ttf",
+					"/system/fonts/DroidSans.ttf",
+				]
+			} else {
+				[
+					"/system/fonts/Roboto-Regular.ttf",
+					"/system/fonts/NotoSans-Regular.ttf",
+					"/system/fonts/DroidSans.ttf",
+					"/system/fonts/RobotoStatic-Regular.ttf",
+				]
+			};
+			let path = candidates
+				.iter()
+				.find(|candidate| std::path::Path::new(candidate).exists())
+				.expect("no Android system font found under /system/fonts");
+			return font::open(path).unwrap();
 		}
 		#[cfg(target_os = "linux")]
 		font::open(&glob::glob(&format!("/usr/share/fonts/**/noto/NotoSans{_v}.ttf")).unwrap().next().unwrap().unwrap()).unwrap()
