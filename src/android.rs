@@ -467,7 +467,9 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 		// Ensure the previous frame's GPU work has completed before reusing single-buffered
 		// attachments (e.g. viewer's DepthStencilAttachment) or presenting after OutOfDate.
 		if let Some(future) = previous_frame_end.take() {
-			future.then_signal_fence_and_flush()?.wait(None)?;
+			if future.queue().is_some() {
+				future.then_signal_fence_and_flush()?.wait(None)?;
+			}
 		}
 		previous_frame_end = Some(sync::now(ctx.device.clone()).boxed());
 
