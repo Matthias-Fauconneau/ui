@@ -330,7 +330,13 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 		}
 		if resized {
 			if let Some(state) = swapchain_state.as_mut() {
-				state.dirty = true;
+				if let Some(native_window) = android_app.native_window() {
+					let width = native_window.width().max(1) as u32;
+					let height = native_window.height().max(1) as u32;
+					if [width, height] != state.extent {
+						state.dirty = true;
+					}
+				}
 			}
 		}
 
