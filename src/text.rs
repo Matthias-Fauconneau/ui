@@ -540,9 +540,11 @@ impl OverlayPass {
 
 	pub fn draw(&mut self, context: &Context, commands: &mut Commands, target: Arc<ImageView>, offset_x: f32) -> Result {
 		use vulkan::{DescriptorImageInfo, WriteDescriptorSet};
+		use vulkano::pipeline::graphics::viewport::Viewport;
 		let Some(view) = self.image_view.as_ref() else {
 			return Ok(());
 		};
+		let [extent @ .., _] = target.image().extent().map(|v| v as f32);
 		self.pass.begin_rendering(
 			context,
 			commands,
@@ -555,6 +557,10 @@ impl OverlayPass {
 				WriteDescriptorSet::image(1, &DescriptorImageInfo { sampler: Some(&self.sampler), ..Default::default() }),
 			],
 		)?;
+		let clamped_offset_x = offset_x.clamp(-extent[0], extent[0]);
+		if clamped_offset_x != 0.0 {
+			commands.set_viewport(0, [Viewport { offset: [clamped_offset_x, 0.0], extent, ..Default::default() }].into_iter().collect())?;
+		}
 		unsafe { commands.draw(3, 1, 0, 0) }?;
 		commands.end_rendering()?;
 		Ok(())

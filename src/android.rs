@@ -454,6 +454,13 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 
 		keep_polling = need_paint;
 		if !need_paint {
+			let command_buffer = commands.build()?;
+			let future = previous_frame_end
+				.take()
+				.unwrap_or_else(|| sync::now(ctx.device.clone()).boxed())
+				.then_execute(ctx.queue.clone(), command_buffer)?
+				.then_signal_fence_and_flush()?;
+			previous_frame_end = Some(future.boxed());
 			continue;
 		}
 
@@ -464,6 +471,14 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 		let (image_index, suboptimal, acquire_future) = match acquire_next_image(state.swapchain.clone(), None) {
 			Ok(result) => result,
 			Err(Validated::Error(VulkanError::OutOfDate)) => {
+				// Flush any GPU uploads recorded during widget.event(...) before recreating the swapchain.
+				let command_buffer = commands.build()?;
+				let future = previous_frame_end
+					.take()
+					.unwrap_or_else(|| sync::now(ctx.device.clone()).boxed())
+					.then_execute(ctx.queue.clone(), command_buffer)?
+					.then_signal_fence_and_flush()?;
+				previous_frame_end = Some(future.boxed());
 				state.dirty = true;
 				continue;
 			}
