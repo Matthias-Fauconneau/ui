@@ -503,6 +503,7 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 			.unwrap_or_else(|| sync::now(ctx.device.clone()).boxed())
 			.join(acquire_future)
 			.then_execute(ctx.queue.clone(), command_buffer)?
+			.then_signal_semaphore()
 			.then_swapchain_present(ctx.queue.clone(), SwapchainPresentInfo::new(state.swapchain.clone(), image_index))
 			.then_signal_fence_and_flush();
 
