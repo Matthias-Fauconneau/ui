@@ -296,7 +296,7 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 	let mut keep_polling = false;
 
 	while running {
-		let timeout = if keep_polling || !pending_events.is_empty() {
+		let timeout = if swapchain_state.is_some() && (keep_polling || !pending_events.is_empty()) {
 			Some(Duration::ZERO)
 		} else {
 			None
@@ -327,6 +327,7 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 		if terminate_window {
 			previous_frame_end = None;
 			swapchain_state = None;
+			keep_polling = false;
 		}
 		if resized {
 			if let Some(state) = swapchain_state.as_mut() {
