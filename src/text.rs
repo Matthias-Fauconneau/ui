@@ -173,12 +173,17 @@ pub static default_font_files: std::sync::LazyLock<[font::File<'static>; 2]> = s
 		.unwrap();
 		#[cfg(target_os = "android")]
 		{
-			let path = if v == "Symbols-Regular" {
-				std::path::Path::new("/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf")
-			} else {
-				std::path::Path::new("/system/fonts/DroidSansMono.ttf")
-			};
-			return font::open(path).unwrap();
+			// Use system sans-serif font which has emoji fallback on Android
+			return font::open(
+				font_kit::source::SystemSource::new()
+					.select_best_match(&[font_kit::family_name::FamilyName::SansSerif], &Default::default())
+					.unwrap()
+					.load()
+					.unwrap()
+					.copy_font_data()
+					.unwrap(),
+			)
+			.unwrap();
 		}
 		#[cfg(target_os = "linux")]
 		font::open(&glob::glob(&format!("/usr/share/fonts/**/noto/NotoSans{_v}.ttf")).unwrap().next().unwrap().unwrap()).unwrap()
