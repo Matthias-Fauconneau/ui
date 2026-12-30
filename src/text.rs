@@ -159,7 +159,7 @@ impl From<Color> for Attribute<Style> {
 
 #[allow(non_upper_case_globals)]
 pub static default_font_files: std::sync::LazyLock<[font::File<'static>; 2]> = std::sync::LazyLock::new(|| {
-	["-Regular", "Symbols-Regular"].map(|_v| {
+	["-Regular", "Symbols-Regular"].map(|v| {
 		#[cfg(not(any(target_os = "linux", target_os = "android")))]
 		return font::open(
 			font_kit::source::SystemSource::new()
@@ -172,7 +172,14 @@ pub static default_font_files: std::sync::LazyLock<[font::File<'static>; 2]> = s
 		)
 		.unwrap();
 		#[cfg(target_os = "android")]
-		return font::open(std::path::Path::new("/system/fonts/DroidSansMono.ttf")).unwrap();
+		{
+			let path = if v == "Symbols-Regular" {
+				std::path::Path::new("/system/fonts/NotoColorEmoji.ttf")
+			} else {
+				std::path::Path::new("/system/fonts/DroidSansMono.ttf")
+			};
+			return font::open(path).unwrap();
+		}
 		#[cfg(target_os = "linux")]
 		font::open(&glob::glob(&format!("/usr/share/fonts/**/noto/NotoSans{_v}.ttf")).unwrap().next().unwrap().unwrap()).unwrap()
 	})
