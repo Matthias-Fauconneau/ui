@@ -464,9 +464,12 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 			continue;
 		}
 
-		if let Some(future) = previous_frame_end.as_mut() {
-			future.cleanup_finished();
+		// Ensure the previous frame's GPU work has completed before reusing single-buffered
+		// attachments (e.g. viewer's DepthStencilAttachment) or presenting after OutOfDate.
+		if let Some(future) = previous_frame_end.take() {
+			future.wait(None)?;
 		}
+		previous_frame_end = Some(sync::now(ctx.device.clone()).boxed());
 
 		let (image_index, suboptimal, acquire_future) = match acquire_next_image(state.swapchain.clone(), None) {
 			Ok(result) => result,
@@ -478,7 +481,8 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 					.unwrap_or_else(|| sync::now(ctx.device.clone()).boxed())
 					.then_execute(ctx.queue.clone(), command_buffer)?
 					.then_signal_fence_and_flush()?;
-				previous_frame_end = Some(future.boxed());
+				future.wait(None)?;
+				previous_frame_end = Some(sync::now(ctx.device.clone()).boxed());
 				state.dirty = true;
 				continue;
 			}
