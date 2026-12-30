@@ -521,7 +521,6 @@ impl OverlayPass {
 		let Some(view) = self.image_view.as_ref() else {
 			return Ok(());
 		};
-		let [width, height, _] = target.image().extent().map(|v| v as f32);
 		self.pass.begin_rendering(
 			context,
 			commands,
@@ -534,18 +533,6 @@ impl OverlayPass {
 				WriteDescriptorSet::image(1, &DescriptorImageInfo { sampler: Some(&self.sampler), ..Default::default() }),
 			],
 		)?;
-		if offset_x != 0.0 {
-			commands.set_viewport(
-				0,
-				[vulkano::pipeline::graphics::viewport::Viewport {
-					offset: [offset_x, 0.0],
-					extent: [width, height],
-					..Default::default()
-				}]
-				.into_iter()
-				.collect(),
-			)?;
-		}
 		unsafe { commands.draw(3, 1, 0, 0) }?;
 		commands.end_rendering()?;
 		Ok(())
