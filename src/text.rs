@@ -174,7 +174,7 @@ pub static default_font_files: std::sync::LazyLock<[font::File<'static>; 2]> = s
 		#[cfg(target_os = "android")]
 		{
 			let path = if v == "Symbols-Regular" {
-				std::path::Path::new("/system/fonts/NotoColorEmoji.ttf")
+				std::path::Path::new("/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf")
 			} else {
 				std::path::Path::new("/system/fonts/DroidSansMono.ttf")
 			};
