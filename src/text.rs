@@ -515,11 +515,14 @@ impl<D: AsRef<str> + AsRef<[Attribute<Style>]>> View<'_, D> {
 		scale
 	}
 }
-/// Cached GPU pipeline, sampler, and uploaded overlay image for fast repeated compositing.
+/// Cached GPU pipeline, sampler, and reusable overlay image/staging buffer for fast repeated compositing.
 pub struct OverlayPass {
 	pass: view::Pass,
 	sampler: Arc<vulkano::image::sampler::Sampler>,
+	image: Option<Arc<vulkano::image::Image>>,
 	image_view: Option<Arc<ImageView>>,
+	staging: Option<vulkano::buffer::Subbuffer<[rgba8]>>,
+	extent: [u32; 2],
 }
 
 impl OverlayPass {
@@ -528,13 +531,59 @@ impl OverlayPass {
 		Ok(Self {
 			pass: view::Pass::new(context, false, PrimitiveTopology::TriangleList, true)?,
 			sampler: linear(context),
+			image: None,
 			image_view: None,
+			staging: None,
+			extent: [0, 0],
 		})
 	}
 
 	pub fn upload(&mut self, context: &Context, commands: &mut Commands, source: Image<&[rgba8]>) -> Result {
-		let gpu_image = vulkan::image(context, commands, source)?;
-		self.image_view = Some(ImageView::new_default(&gpu_image)?);
+		use vulkano::buffer::{Buffer, BufferCreateInfo, BufferUsage};
+		use vulkano::command_buffer::CopyBufferToImageInfo;
+		use vulkano::format::Format;
+		use vulkano::image::{Image, ImageCreateInfo, ImageType, ImageUsage};
+		use vulkano::memory::allocator::{AllocationCreateInfo, MemoryTypeFilter};
+
+		let size = [source.size.x, source.size.y];
+		let len = source.data.len();
+		if self.image.is_none() || self.extent != size {
+			assert_eq!(source.stride, source.size.x);
+			let gpu_image = Image::new(
+				&context.memory_allocator,
+				&ImageCreateInfo {
+					image_type: ImageType::Dim2d,
+					format: Format::R8G8B8A8_SRGB,
+					extent: [size[0], size[1], 1],
+					usage: ImageUsage::TRANSFER_DST | ImageUsage::SAMPLED,
+					..vulkan::default()
+				},
+				&vulkan::default(),
+			)?;
+			self.image_view = Some(ImageView::new_default(&gpu_image)?);
+			self.image = Some(gpu_image);
+			self.extent = size;
+			self.staging = None;
+		}
+		if self.staging.as_ref().is_none_or(|buf| buf.len() != len as u64) {
+			let staging = Buffer::new_slice::<rgba8>(
+				&context.memory_allocator,
+				&BufferCreateInfo {
+					usage: BufferUsage::TRANSFER_SRC,
+					..vulkan::default()
+				},
+				&AllocationCreateInfo {
+					memory_type_filter: MemoryTypeFilter::PREFER_HOST | MemoryTypeFilter::HOST_SEQUENTIAL_WRITE,
+					..vulkan::default()
+				},
+				len as u64,
+			)?;
+			self.staging = Some(staging);
+		}
+		if let (Some(staging), Some(gpu_image)) = (self.staging.as_ref(), self.image.as_ref()) {
+			staging.write()?.copy_from_slice(source.data);
+			commands.copy_buffer_to_image(CopyBufferToImageInfo::new(staging.clone(), gpu_image.clone()))?;
+		}
 		Ok(())
 	}
 
