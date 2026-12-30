@@ -173,7 +173,7 @@ pub static default_font_files: std::sync::LazyLock<[font::File<'static>; 2]> = s
 		.unwrap();
 		#[cfg(target_os = "android")]
 		{
-			let candidates = if _v == "Symbols-Regular" {
+			let candidates = if v == "Symbols-Regular" {
 				[
 					"/system/fonts/NotoSansSymbols2-Regular.ttf",
 					"/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
@@ -190,7 +190,8 @@ pub static default_font_files: std::sync::LazyLock<[font::File<'static>; 2]> = s
 			};
 			let path = candidates
 				.iter()
-				.find(|candidate| std::path::Path::new(candidate).exists())
+				.map(std::path::Path::new)
+				.find(|candidate| candidate.exists())
 				.expect("no Android system font found under /system/fonts");
 			return font::open(path).unwrap();
 		}
