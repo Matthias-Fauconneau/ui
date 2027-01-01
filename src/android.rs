@@ -383,8 +383,10 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 							max_touch_major = major;
 						}
 					}
+					// Only swallow true crowd touches (3+ fingers or a large palm press).
+					// Normal thumb/angled-finger pinches can exceed 180px touch_major on high-DPI phones.
 					if matches!(action, MotionAction::Down | MotionAction::PointerDown | MotionAction::Move)
-						&& (pointer_count >= 3 || max_touch_major > 180.0)
+						&& (pointer_count >= 3 || max_touch_major > 260.0)
 					{
 						last_pinch_distance = None;
 						pointer_buttons = 0;
@@ -405,7 +407,7 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 							&& prev > 10.0
 							&& dist > 10.0
 						{
-							let scale = (dist / prev).clamp(0.5, 2.0);
+							let scale = (dist / prev).clamp(0.25, 4.0);
 							pending_events.push(Event::Pinch { scale, center });
 						}
 						last_pinch_distance = Some(dist);

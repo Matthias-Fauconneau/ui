@@ -90,16 +90,35 @@ pub fn layout<'t>(font: &'t Font<'t>, str: &'t str) -> impl 't + IntoIterator<It
 		font: &'t Font<'t>, iter: impl Iterator<Item = (GraphemeIndex, (usize, &'t str))> + 't,
 	) -> impl 't + Iterator<Item = Glyph<'t>> {
 		iter.scan((None, 0), move |(last_id, x), (index, (byte_index, g))| {
-			let c = iter::Single::single(g.chars()).unwrap();
-			//let [c] = arrayvec::ArrayVec::from_iter(g.chars()).into_inner().unwrap();
+			let c = g.chars().next()?;
+			let lookup_char = if c == '\t' { ' ' } else { c };
 			let (face, id) = font
 				.iter()
-				.find_map(|face| face.glyph_index(if c == '\t' { ' ' } else { c }).map(|id| (face, id)))
-				.unwrap_or_else(|| panic!("Missing glyph for '{c}' {:x?}", c as u32));
+				.copied()
+				.find_map(|face| face.glyph_index(lookup_char).map(|id| (face, id)))
+				.or_else(|| {
+					system_fallback_fonts()
+						.iter()
+						.find_map(|file| {
+							let fallback_face: &Face<'_> = std::ops::Deref::deref(file);
+							fallback_face.glyph_index(lookup_char).map(|id| (fallback_face, id))
+						})
+				})
+				.or_else(|| {
+					font.iter()
+						.copied()
+						.find_map(|face| face.glyph_index('\u{FFFD}').map(|id| (face, id)))
+				})
+				.or_else(|| {
+					font.iter()
+						.copied()
+						.find_map(|face| face.glyph_index('?').map(|id| (face, id)))
+				})
+				.unwrap_or((font[0], GlyphId(0)));
 			//if let Some(last_id) = *last_id { *x += face.tables().kern.unwrap().subtables.into_iter().next().map_or(0, |x| x.glyphs_kerning(last_id, id).unwrap_or(0) as i32); }
 			*last_id = Some(id);
 			let next = Glyph { index, byte_index, x: *x, id, face };
-			*x += face.glyph_hor_advance(id)? as u32;
+			*x += face.glyph_hor_advance(id).unwrap_or(0) as u32;
 			Some(next)
 		})
 	}
@@ -199,6 +218,52 @@ pub static default_font_files: std::sync::LazyLock<[font::File<'static>; 2]> = s
 		font::open(&glob::glob(&format!("/usr/share/fonts/**/noto/NotoSans{_v}.ttf")).unwrap().next().unwrap().unwrap()).unwrap()
 	})
 });
+#[allow(non_upper_case_globals)]
+pub static system_fallback_font_files: std::sync::LazyLock<Vec<font::File<'static>>> =
+	std::sync::LazyLock::new(|| {
+		let mut loaded = Vec::new();
+		#[cfg(target_os = "android")]
+		{
+			let candidates = [
+				"/system/fonts/NotoColorEmoji.ttf",
+				"/system/fonts/NotoColorEmojiLegacy.ttf",
+				"/system/fonts/NotoSansSymbols2-Regular.ttf",
+				"/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
+				"/system/fonts/NotoSans-Regular.ttf",
+				"/system/fonts/DroidSansFallback.ttf",
+			];
+			for candidate in candidates {
+				let path = std::path::Path::new(candidate);
+				if path.exists()
+					&& let Ok(file) = font::open(path)
+				{
+					loaded.push(file);
+				}
+			}
+		}
+		#[cfg(target_os = "linux")]
+		{
+			for pattern in [
+				"/usr/share/fonts/**/NotoColorEmoji.ttf",
+				"/usr/share/fonts/**/NotoSansSymbols2-Regular.ttf",
+				"/usr/share/fonts/**/NotoSansSymbols-Regular.ttf",
+			] {
+				if let Ok(paths) = glob::glob(pattern) {
+					for path in paths.flatten().take(1) {
+						if let Ok(file) = font::open(&path) {
+							loaded.push(file);
+						}
+					}
+				}
+			}
+		}
+		loaded
+	});
+
+pub fn system_fallback_fonts() -> &'static [font::File<'static>] {
+	&system_fallback_font_files
+}
+
 pub fn default_font() -> Font<'static> {
 	default_font_files.each_ref().map(|x| std::ops::Deref::deref(x))
 }
