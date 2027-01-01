@@ -112,6 +112,11 @@ fn select_device_and_context(
 		shader_int64: supported.shader_int64,
 		shader_buffer_int64_atomics: supported.shader_buffer_int64_atomics,
 		fill_mode_non_solid: supported.fill_mode_non_solid,
+		runtime_descriptor_array: supported.runtime_descriptor_array,
+		shader_sampled_image_array_non_uniform_indexing: supported.shader_sampled_image_array_non_uniform_indexing,
+		descriptor_binding_partially_bound: supported.descriptor_binding_partially_bound,
+		descriptor_binding_sampled_image_update_after_bind: supported.descriptor_binding_sampled_image_update_after_bind,
+		descriptor_binding_update_unused_while_pending: supported.descriptor_binding_update_unused_while_pending,
 		..default()
 	};
 	let mut enabled_extensions = device_extensions;

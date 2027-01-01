@@ -39,6 +39,8 @@ pub fn foreground() -> rgbf {
 #[cfg(feature = "text")]
 pub mod text;
 #[cfg(feature = "text")]
+pub mod canvas;
+#[cfg(feature = "text")]
 pub use text::{Text, fit, text};
 #[cfg(feature = "edit")]
 pub mod edit;

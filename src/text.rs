@@ -80,9 +80,9 @@ use self::unicode_segmentation::GraphemeIndex;
 #[derive(Clone, Copy)]
 pub struct Glyph<'t> {
 	index: GraphemeIndex,
-	byte_index: usize,
+	pub(crate) byte_index: usize,
 	pub x: u32,
-	face: &'t Face<'t>,
+	pub(crate) face: &'t Face<'t>,
 	pub id: GlyphId,
 }
 pub fn layout<'t>(font: &'t Font<'t>, str: &'t str) -> impl 't + IntoIterator<Item = Glyph<'t>> {

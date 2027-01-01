@@ -139,6 +139,11 @@ pub fn run_with_trigger_and_gpu<'t>(
 				shader_int64: true,
 				shader_buffer_int64_atomics: true,
 				fill_mode_non_solid: physical_device.supported_features().fill_mode_non_solid,
+				runtime_descriptor_array: physical_device.supported_features().runtime_descriptor_array,
+				shader_sampled_image_array_non_uniform_indexing: physical_device.supported_features().shader_sampled_image_array_non_uniform_indexing,
+				descriptor_binding_partially_bound: physical_device.supported_features().descriptor_binding_partially_bound,
+				descriptor_binding_sampled_image_update_after_bind: physical_device.supported_features().descriptor_binding_sampled_image_update_after_bind,
+				descriptor_binding_update_unused_while_pending: physical_device.supported_features().descriptor_binding_update_unused_while_pending,
 				..default()
 			},
 			..default()

@@ -15,7 +15,7 @@ pub fn wgsl(names: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
 		pub fn default<T: Default>() -> T { Default::default() }
 		let ref spv = format!("{name}.spv");
 		use naga::back::spv::*;
-		std::fs::write(&format!("{out_dir}/{spv}"), bytemuck::cast_slice(&write_vec(module, &naga::valid::Validator::new(default(), default()).validate(module)?, &Options{flags: Options::default().flags|WriterFlags::DEBUG, ..default()}, None)?))?;
+		std::fs::write(&format!("{out_dir}/{spv}"), bytemuck::cast_slice(&write_vec(module, &naga::valid::Validator::new(default(), naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING).validate(module)?, &Options{lang_version: (1, 5), flags: Options::default().flags|WriterFlags::DEBUG, ..default()}, None)?))?;
 		let ref o = format!("{spv}.o");
 		let obj_path = format!("{out_dir}/{o}");
 		assert!(std::process::Command::new("ld")

@@ -158,3 +158,65 @@ pub fn open<'t>(path: &std::path::Path) -> super::Result<File<'t>> {
 		|map| Handle(Face(rustybuzz::Face::from_slice(&*map, 0).unwrap()))
 	}))
 }
+
+pub struct ColorGlyph {
+	pub image: Image<Box<[image::rgba8]>>,
+	pub offset_x: i16,
+	pub offset_y: i16,
+	pub pixels_per_em: u16,
+}
+
+/// Decode a PNG raster color glyph (e.g. NotoColorEmoji CBDT/CBLC bitmap) if present.
+pub fn decode_color_glyph(face: &Face, id: GlyphId, target_pixels_per_em: u16) -> Option<ColorGlyph> {
+	let raster = face.glyph_raster_image(id, target_pixels_per_em.max(1))?;
+	if raster.format != ttf_parser::RasterImageFormat::PNG {
+		return None;
+	}
+	let mut decoder = png::Decoder::new(std::io::Cursor::new(raster.data));
+	decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+	let mut reader = decoder.read_info().ok()?;
+	let buffer_size = reader.output_buffer_size()?;
+	let mut raw = vec![0u8; buffer_size];
+	let info = reader.next_frame(&mut raw).ok()?;
+	let bytes = &raw[..info.buffer_size()];
+	let width = info.width;
+	let height = info.height;
+	let pixel_count = (width as usize).checked_mul(height as usize)?;
+	let mut pixels = Vec::with_capacity(pixel_count);
+	match info.color_type {
+		png::ColorType::Rgba => {
+			for chunk in bytes.chunks_exact(4) {
+				// Premultiply RGB by alpha in sRGB domain to match BlendFactor::One / OneMinusSrcAlpha.
+				let alpha = chunk[3] as u16;
+				let r = ((chunk[0] as u16 * alpha + 127) / 255) as u8;
+				let g = ((chunk[1] as u16 * alpha + 127) / 255) as u8;
+				let b = ((chunk[2] as u16 * alpha + 127) / 255) as u8;
+				pixels.push(image::rgba8 { r, g, b, a: chunk[3] });
+			}
+		}
+		png::ColorType::Rgb => {
+			for chunk in bytes.chunks_exact(3) {
+				pixels.push(image::rgba8 { r: chunk[0], g: chunk[1], b: chunk[2], a: 255 });
+			}
+		}
+		png::ColorType::GrayscaleAlpha => {
+			for chunk in bytes.chunks_exact(2) {
+				let alpha = chunk[1] as u16;
+				let v = ((chunk[0] as u16 * alpha + 127) / 255) as u8;
+				pixels.push(image::rgba8 { r: v, g: v, b: v, a: chunk[1] });
+			}
+		}
+		png::ColorType::Grayscale => {
+			for &v in bytes {
+				pixels.push(image::rgba8 { r: v, g: v, b: v, a: 255 });
+			}
+		}
+		_ => return None,
+	}
+	Some(ColorGlyph {
+		image: Image::new(xy { x: width, y: height }, pixels.into_boxed_slice()),
+		offset_x: raster.x,
+		offset_y: raster.y,
+		pixels_per_em: raster.pixels_per_em,
+	})
+}
