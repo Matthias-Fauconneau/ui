@@ -84,23 +84,39 @@ use std::sync::Mutex;
 pub static CLIPBOARD: Mutex<String> = Mutex::new(String::new());
 
 pub static KEYMAP: std::sync::LazyLock<Vec<(char, (char, char))>> = std::sync::LazyLock::new(|| {
-	std::str::from_utf8(&std::fs::read(dirs::config_dir().unwrap().join("keymap")).unwrap())
-		.unwrap()
+	let Some(path) = dirs::config_dir().map(|dir| dir.join("keymap")) else {
+		return Vec::new();
+	};
+	let Ok(bytes) = std::fs::read(path) else {
+		return Vec::new();
+	};
+	let Ok(content) = std::str::from_utf8(&bytes) else {
+		return Vec::new();
+	};
+	content
 		.lines()
-		.map(|line| {
+		.filter_map(|line| {
 			let mut chars = line.chars();
-			(chars.next().unwrap(), (chars.next().unwrap(), chars.next().unwrap()))
+			Some((chars.next()?, (chars.next()?, chars.next()?)))
 		})
 		.collect()
 });
 
 pub static COMPOSE: std::sync::LazyLock<Vec<(Vec<char>, char)>> = std::sync::LazyLock::new(|| {
-	std::str::from_utf8(&std::fs::read(dirs::config_dir().unwrap().join("compose")).unwrap())
-		.unwrap()
+	let Some(path) = dirs::config_dir().map(|dir| dir.join("compose")) else {
+		return Vec::new();
+	};
+	let Ok(bytes) = std::fs::read(path) else {
+		return Vec::new();
+	};
+	let Ok(content) = std::str::from_utf8(&bytes) else {
+		return Vec::new();
+	};
+	content
 		.lines()
-		.map(|line| {
+		.filter_map(|line| {
 			let mut fields = line.split_ascii_whitespace();
-			(fields.next().unwrap().chars().collect(), fields.next().unwrap().chars().single().unwrap())
+			Some((fields.next()?.chars().collect(), fields.next()?.chars().single()?))
 		})
 		.collect()
 });
@@ -115,6 +131,24 @@ impl<'f, 't> Edit<'f, 't> {
 			last_change: Change::Other,
 			compose: None,
 		}
+	}
+	pub fn text(&self) -> &str {
+		self.view.data.as_ref()
+	}
+	pub fn set_text(&mut self, text: String) {
+		use ::unicode_segmentation::UnicodeSegmentation;
+		let line_count = line_ranges(&text).count().max(1);
+		let last_line = line_ranges(&text).nth(line_count - 1).map(|r| *r).unwrap_or("");
+		let end = LineColumn { line: line_count - 1, column: last_line.graphemes(true).count() };
+		self.view.size = None;
+		self.view.data.get_mut().text = text;
+		self.selection = Span::new(end);
+		self.history.clear();
+		self.history_index = 0;
+		self.last_change = Change::Other;
+	}
+	pub fn clear(&mut self) {
+		self.set_text(String::new());
 	}
 	pub fn event(&mut self, size: size, offset: uint2, EventContext { modifiers_state /*cursor*/ }: &mut EventContext, event: &Event) -> Change {
 		let ModifiersState { ctrl, shift, alt, .. } = *modifiers_state;
@@ -173,7 +207,9 @@ impl<'f, 't> Edit<'f, 't> {
 				}
 
 				let text = AsRef::<str>::as_ref(&data);
-				if text.is_empty() {
+				let is_text_insert = !key.is_control() && !ctrl
+					&& !matches!(key, '↑' | '↓' | '⇞' | '⇟' | '←' | '→' | '⇤' | '⇥' | '⌫' | '⌦');
+				if text.is_empty() && !is_text_insert && key != '\n' && key != '\t' {
 					return Change::None;
 				}
 
@@ -189,8 +225,8 @@ impl<'f, 't> Edit<'f, 't> {
 				let index = |c| text::index(text, c);
 				let index = |span: &Span| index(span.min())..index(span.max());
 
-				let line_text = |line| line_ranges(text).nth(line).unwrap();
-				let line_count = line_ranges(text).count();
+				let line_text = |line| line_ranges(text).nth(line).map(|r| *r).unwrap_or("");
+				let line_count = line_ranges(text).count().max(1);
 
 				let LineColumn { line, column } = selection.end;
 				let prev = || {
@@ -302,7 +338,7 @@ impl<'f, 't> Edit<'f, 't> {
 						//selection.end = selection.start.clamp(text);
 						//fn clamp(LineColumn{line, column}: LineColumn, text: &str) -> LineColumn { LineColumn{line, column: min(column, line_ranges(text).nth(line).unwrap().graphemes(true).count()) } }
 						fn clamp(s: LineColumn, text: &str) -> LineColumn {
-							LineColumn { line: s.line, column: min(s.column, line_ranges(text).nth(s.line).unwrap().graphemes(true).count()) }
+							LineColumn { line: s.line, column: min(s.column, line_ranges(text).nth(s.line).map(|r| *r).unwrap_or("").graphemes(true).count()) }
 						}
 						selection.start = clamp(selection.start, text);
 						selection.end = clamp(selection.start, text);
@@ -335,9 +371,9 @@ impl<'f, 't> Edit<'f, 't> {
 					}
 				}
 			})(),
-			&Event::Motion { position, mouse_buttons } => {
+			&Event::Motion { position, buttons } => {
 				//cursor.set("text");
-				if mouse_buttons != 0 {
+				if buttons != 0 {
 					let end = view.cursor(size, offset + uint2::from(position));
 					let next = Span { end, ..*selection };
 					if next == *selection {
@@ -424,7 +460,7 @@ impl<'f, 't> Scroll<'f, 't> {
 			offset.y = y;
 			Change::Scroll
 		} else {
-			let change = edit.event(size, scale * *offset, event_context, event);
+			let change = edit.event(size, uint2 { x: scale * offset.x, y: scale * offset.y }, event_context, event);
 			if change != Change::None {
 				self.keep_selection_in_view(size);
 			}
