@@ -25,6 +25,8 @@ pub enum Event {
 	Button { position: int2, button: u8, state: u8 },
 	Motion { position: int2, buttons: Buttons },
 	Scroll(i32),
+	Pinch { scale: f32, center: int2 },
+	CrowdTouch { pointer_count: usize, max_touch_major: f32 },
 	Stale,
 	Idle,
 	Trigger,

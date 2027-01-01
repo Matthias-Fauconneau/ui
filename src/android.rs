@@ -290,6 +290,7 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 
 	let mut pointer_position = zero();
 	let mut pointer_buttons: u32 = 0;
+	let mut last_pinch_distance: Option<f32> = None;
 	let modifiers_state = Default::default();
 	let mut pending_events: Vec<Event> = Vec::new();
 	let mut running = true;
@@ -374,6 +375,43 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 			while input_iter.next(|event| {
 				if let InputEvent::MotionEvent(motion) = event {
 					let action = motion.action();
+					let pointer_count = motion.pointer_count();
+					let mut max_touch_major = 0.0f32;
+					for i in 0..pointer_count {
+						let major = motion.pointer_at_index(i).touch_major();
+						if major > max_touch_major {
+							max_touch_major = major;
+						}
+					}
+					if matches!(action, MotionAction::Down | MotionAction::PointerDown | MotionAction::Move)
+						&& (pointer_count >= 3 || max_touch_major > 180.0)
+					{
+						last_pinch_distance = None;
+						pointer_buttons = 0;
+						pending_events.push(Event::CrowdTouch { pointer_count, max_touch_major });
+						return InputStatus::Handled;
+					}
+					if pointer_count == 2 && matches!(action, MotionAction::PointerDown | MotionAction::Move) {
+						let p0 = motion.pointer_at_index(0);
+						let p1 = motion.pointer_at_index(1);
+						let dx = p1.x() - p0.x();
+						let dy = p1.y() - p0.y();
+						let dist = (dx * dx + dy * dy).sqrt();
+						let center = xy {
+							x: ((p0.x() + p1.x()) * 0.5).round() as i32,
+							y: ((p0.y() + p1.y()) * 0.5).round() as i32,
+						};
+						if let Some(prev) = last_pinch_distance
+							&& prev > 10.0
+							&& dist > 10.0
+						{
+							let scale = (dist / prev).clamp(0.5, 2.0);
+							pending_events.push(Event::Pinch { scale, center });
+						}
+						last_pinch_distance = Some(dist);
+						pointer_buttons = 0;
+						return InputStatus::Handled;
+					}
 					let pointer_index = if matches!(action, MotionAction::PointerDown | MotionAction::PointerUp) {
 						motion.pointer_index()
 					} else {
@@ -383,15 +421,22 @@ pub fn run_android_with_trigger_and_gpu<'t>(
 					pointer_position = xy { x: pointer.x().round() as i32, y: pointer.y().round() as i32 };
 					match action {
 						MotionAction::Down => {
+							last_pinch_distance = None;
 							pointer_buttons = 1;
 							pending_events.push(Event::Button { position: pointer_position, button: 0, state: 1 });
 						}
+						MotionAction::PointerUp => {
+							last_pinch_distance = None;
+						}
 						MotionAction::Up | MotionAction::Cancel => {
+							last_pinch_distance = None;
 							pointer_buttons = 0;
 							pending_events.push(Event::Button { position: pointer_position, button: 0, state: 0 });
 						}
 						MotionAction::Move => {
-							pending_events.push(Event::Motion { position: pointer_position, buttons: pointer_buttons });
+							if pointer_count == 1 {
+								pending_events.push(Event::Motion { position: pointer_position, buttons: pointer_buttons });
+							}
 						}
 						_ => {}
 					}
